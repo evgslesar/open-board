@@ -9,6 +9,12 @@ def test_search_page(auth_client: TestClient) -> None:
     assert "Bug: login redirect" in response.text or "bug" in response.text.lower()
 
 
+def test_search_page_empty_redirects(auth_client: TestClient) -> None:
+    response = auth_client.get("/search", follow_redirects=False)
+    assert response.status_code == 303
+    assert response.headers["location"] == "/"
+
+
 def test_api_search(auth_client: TestClient) -> None:
     response = auth_client.get("/api/search?q=Research&limit=5")
     assert response.status_code == 200

@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% set active_section = 'notifications' %}
+
+{% block title %}Notifications — Open Board{% endblock %}
+
+{% block content %}
+<div class="space-y-6">
+  <div class="flex flex-wrap items-center justify-between gap-3">
+    <div>
+      <h1 class="text-2xl font-semibold text-primary-dark">Notifications</h1>
+      <p class="text-sm text-slate-500 mt-1">
+        {% if unread_count %}
+        <span class="num">{{ unread_count }}</span> unread
+        {% else %}
+        All caught up
+        {% endif %}
+      </p>
+    </div>
+    {% if unread_count %}
+    <form method="post" action="/notifications/read-all">
+      <button type="submit" class="px-3 py-1.5 text-sm font-medium text-primary border border-primary/30 rounded-lg hover:bg-primary/5">
+        Mark all as read
+      </button>
+    </form>
+    {% endif %}
+  </div>
+
+  <div class="bg-surface-card border border-surface-border rounded-xl overflow-hidden divide-y divide-surface-border">
+    {% for n in notifications %}
+    <div class="flex items-start gap-3 px-4 py-4 {{ 'bg-primary/5' if not n.read else '' }}">
+      <div class="w-9 h-9 rounded-full flex items-center justify-center text-sm font-semibold text-primary-dark shrink-0"
+           style="background-color: {{ n.actor_color or '#6B7280' }}">
+        {{ (n.actor_name or '?')[0] }}
+      </div>
+      <div class="flex-1 min-w-0">
+        <p class="text-sm text-slate-700">{{ n.text }}</p>
+        <p class="text-xs text-slate-400 mt-1">{{ n.time_ago }}</p>
+      </div>
+      <div class="flex items-center gap-2 shrink-0">
+        <a href="{{ n.url }}" class="px-3 py-1.5 text-xs font-medium text-primary hover:bg-primary/5 rounded-lg">Open</a>
+        {% if not n.read %}
+        <form method="post" action="/notifications/{{ n.id }}/read">
+          <button type="submit" class="px-3 py-1.5 text-xs text-slate-400 hover:text-slate-600 rounded-lg">Mark read</button>
+        </form>
+        {% endif %}
+      </div>
+    </div>
+    {% else %}
+    <div class="px-4 py-12 text-center text-slate-400 text-sm">No notifications yet.</div>
+    {% endfor %}
+  </div>
+</div>
+{% endblock %}

@@ -4,26 +4,13 @@
 {% block content %}
 <div class="space-y-6">
   <div>
-    <h1 class="text-2xl font-semibold text-primary-dark">Activity Feed</h1>
-    <p class="text-sm text-slate-500 mt-1">Recent actions across all your boards</p>
+    <h1 class="text-2xl font-semibold text-primary-dark">{{ title or "Activity Feed" }}</h1>
+    <p class="text-sm text-slate-500 mt-1">{{ subtitle or "Recent actions across all your boards" }}</p>
   </div>
 
-  {% if activity %}
-  <div class="bg-surface-card border border-surface-border rounded-xl divide-y divide-surface-border">
-    {% for entry in activity %}
-    <div class="px-4 py-3 flex items-center gap-3">
-      <div class="w-8 h-8 rounded-full flex items-center justify-center text-xs font-semibold text-primary-dark shrink-0"
-           style="background-color: {{ entry.actor_color }}">
-        {{ entry.actor_name[0] if entry.actor_name else '?' }}
-      </div>
-      <div class="flex-1 min-w-0">
-        <span class="text-sm text-slate-400">{{ entry.actor_name }}</span>
-        <span class="text-sm text-slate-600 font-medium">{{ entry.operation }}</span>
-        <span class="text-sm text-slate-400">{{ entry.object_type }}</span>
-      </div>
-      <span class="text-xs text-slate-400 shrink-0">{{ entry.occurred_at.strftime("%d.%m.%Y %H:%M") }}</span>
-    </div>
-    {% endfor %}
+  {% if activity_groups %}
+  <div class="bg-surface-card border border-surface-border rounded-xl divide-y divide-surface-border overflow-hidden">
+    {% include "partials/activity_entries.html" %}
   </div>
   {% else %}
   <div class="bg-surface-card border border-surface-border rounded-xl p-12 text-center">

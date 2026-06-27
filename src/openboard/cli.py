@@ -153,6 +153,12 @@ def _seed_boards(conn) -> None:
         for lid in card_labels:
             conn.execute(card_label_t.insert().values(card_id=card_id, label_id=lid))
 
+    comments = metadata.tables["comments"]
+    conn.execute(comments.insert().values(
+        card_id=1, user_id=admin_id,
+        body="@Manager can you take a look at the competitor analysis?",
+    ))
+
 
 if __name__ == "__main__":
     app()

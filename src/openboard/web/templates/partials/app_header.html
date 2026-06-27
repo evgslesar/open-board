@@ -1,0 +1,21 @@
+{% if context %}
+<div class="sticky top-0 z-30 flex items-center gap-2 md:gap-3 px-3 md:px-6 py-2 md:py-2.5 bg-surface-card/95 backdrop-blur border-b border-surface-border">
+  <button type="button" @click="menuOpen = true"
+          class="md:hidden inline-flex shrink-0 items-center justify-center w-10 h-10 rounded-lg border border-surface-border bg-white text-slate-700 hover:bg-slate-50 transition-colors"
+          aria-label="Open menu">
+    <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+      <path stroke-linecap="round" stroke-linejoin="round" d="M3.75 6.75h16.5M3.75 12h16.5m-16.5 5.25h16.5"/>
+    </svg>
+  </button>
+
+  <div class="hidden md:block flex-1 min-w-0"></div>
+
+  <div class="flex-1 md:flex-none md:w-full md:max-w-xl min-w-0">
+    {% include "partials/global_search.html" %}
+  </div>
+
+  <div class="hidden md:flex flex-1 justify-end items-center gap-2">
+    {% include "partials/topbar_actions.html" %}
+  </div>
+</div>
+{% endif %}

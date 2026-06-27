@@ -21,7 +21,32 @@ from openboard.core.security import (
     authenticate,
     load_user_context,
 )
+from openboard.core.comments import render_comment_body
+from openboard.core.notifications import (
+    ensure_card_watcher,
+    fetch_notifications,
+    get_card_watchers,
+    is_watching_board,
+    is_watching_card,
+    mark_all_read,
+    mark_notification_read,
+    notify_assignment,
+    notify_card_moved,
+    notify_comment,
+    notify_mentions,
+    remove_board_watcher,
+    remove_card_watcher,
+    unread_count,
+    ensure_board_watcher,
+)
+from openboard.core.activity import fetch_activity_entries, group_activity_by_day
+from openboard.core.audit import log_audit
 from openboard.core.search import global_search
+from openboard.core.stats import (
+    build_chart_payload,
+    card_status_summary,
+    cards_by_assignee,
+)
 from openboard.db import transaction
 
 import json
@@ -30,6 +55,7 @@ templates = Jinja2Templates(directory="src/openboard/web/templates")
 templates.env.filters["tojson"] = lambda value: Markup(
     json.dumps(value, ensure_ascii=False)
 )
+templates.env.filters["comment_html"] = render_comment_body
 
 
 def _table(connection, name: str):
@@ -88,6 +114,14 @@ def _user_boards(conn, user_id: int, include_archived: bool = False) -> list[dic
         m["card_count"] = card_count
         result.append(m)
     return result
+
+
+def _user_board_ids(conn, user_id: int) -> list[int]:
+    members = _table(conn, "sys_board_members")
+    return [
+        r._mapping["board_id"]
+        for r in conn.execute(select(members.c.board_id).where(members.c.user_id == user_id)).all()
+    ]
 
 
 def _dashboard_stats(conn, user_id: int) -> dict:
@@ -301,7 +335,9 @@ def _build_calendar_weeks(year: int, month: int, cards_by_date: dict[date, list]
     return weeks
 
 
-def _board_with_access(conn, context: RequestContext, slug: str) -> dict | None:
+def _board_with_access(
+    conn, context: RequestContext, slug: str, min_role: str = "viewer"
+) -> dict | None:
     from openboard.core.security import require_board_access
 
     boards_t = _table(conn, "sys_boards")
@@ -309,8 +345,142 @@ def _board_with_access(conn, context: RequestContext, slug: str) -> dict | None:
     if row is None:
         return None
     board = dict(row._mapping)
-    require_board_access(conn, context, board["id"])
+    require_board_access(conn, context, board["id"], min_role=min_role)
     return board
+
+
+def _card_for_board(conn, board_id: int, card_id: int) -> dict | None:
+    cards_t = _table(conn, "cards")
+    row = conn.execute(
+        select(cards_t)
+        .where(and_(cards_t.c.id == card_id, cards_t.c.board_id == board_id))
+        .limit(1)
+    ).first()
+    return dict(row._mapping) if row else None
+
+
+def _column_for_board(conn, board_id: int, column_id: int) -> dict | None:
+    columns_t = _table(conn, "columns")
+    row = conn.execute(
+        select(columns_t)
+        .where(and_(columns_t.c.id == column_id, columns_t.c.board_id == board_id))
+        .limit(1)
+    ).first()
+    return dict(row._mapping) if row else None
+
+
+def _comment_for_board(conn, board_id: int, comment_id: int) -> dict | None:
+    comments_t = _table(conn, "comments")
+    cards_t = _table(conn, "cards")
+    row = conn.execute(
+        select(comments_t, cards_t.c.board_id.label("board_id"))
+        .select_from(comments_t.join(cards_t, comments_t.c.card_id == cards_t.c.id))
+        .where(and_(comments_t.c.id == comment_id, cards_t.c.board_id == board_id))
+        .limit(1)
+    ).first()
+    return dict(row._mapping) if row else None
+
+
+def _attachment_for_board(conn, board_id: int, attachment_id: int) -> dict | None:
+    attachments_t = _table(conn, "attachments")
+    cards_t = _table(conn, "cards")
+    row = conn.execute(
+        select(attachments_t, cards_t.c.board_id.label("board_id"))
+        .select_from(attachments_t.join(cards_t, attachments_t.c.card_id == cards_t.c.id))
+        .where(and_(attachments_t.c.id == attachment_id, cards_t.c.board_id == board_id))
+        .limit(1)
+    ).first()
+    return dict(row._mapping) if row else None
+
+
+def _checklist_for_board(conn, board_id: int, checklist_id: int) -> dict | None:
+    checklists_t = _table(conn, "checklists")
+    cards_t = _table(conn, "cards")
+    row = conn.execute(
+        select(checklists_t, cards_t.c.board_id.label("board_id"))
+        .select_from(checklists_t.join(cards_t, checklists_t.c.card_id == cards_t.c.id))
+        .where(and_(checklists_t.c.id == checklist_id, cards_t.c.board_id == board_id))
+        .limit(1)
+    ).first()
+    return dict(row._mapping) if row else None
+
+
+def _activity_context(
+    entries: list[dict],
+    *,
+    has_more: bool,
+    offset: int,
+    load_more_url: str,
+) -> dict:
+    today = date.today()
+    return {
+        "activity_groups": group_activity_by_day(entries),
+        "today": today,
+        "yesterday": today - timedelta(days=1),
+        "has_more": has_more,
+        "next_offset": offset + len(entries),
+        "load_more_url": load_more_url,
+    }
+
+
+def _stats_template_context(
+    conn,
+    context: RequestContext,
+    *,
+    board_ids: list[int],
+    chart_data: dict,
+    page_title: str = "Statistics",
+    page_subtitle: str = "Overview for boards you can access.",
+    show_board_progress: bool = False,
+    show_cfd: bool = False,
+    board_links: list[dict] | None = None,
+) -> dict:
+    summary = chart_data.get("summary") or card_status_summary(conn, board_ids=board_ids)
+    return {
+        "context": context,
+        "boards": _user_boards(conn, context.user_id),
+        "summary": summary,
+        "by_assignee": chart_data.get("by_assignee") or cards_by_assignee(conn, board_ids),
+        "avg_cycle_time_days": chart_data.get("avg_cycle_time_days"),
+        "chart_data": chart_data,
+        "page_title": page_title,
+        "page_subtitle": page_subtitle,
+        "show_board_progress": show_board_progress,
+        "show_cfd": show_cfd,
+        "board_links": board_links,
+    }
+
+
+def _can_view_user_stats(conn, context: RequestContext, target_user_id: int) -> bool:
+    if context.user_id == target_user_id or context.is_admin:
+        return True
+    members = _table(conn, "sys_board_members")
+    my_boards = {
+        r._mapping["board_id"]
+        for r in conn.execute(select(members.c.board_id).where(members.c.user_id == context.user_id)).all()
+    }
+    their_boards = {
+        r._mapping["board_id"]
+        for r in conn.execute(select(members.c.board_id).where(members.c.user_id == target_user_id)).all()
+    }
+    return bool(my_boards & their_boards)
+
+
+def _checklist_item_for_board(conn, board_id: int, item_id: int) -> dict | None:
+    items_t = _table(conn, "checklist_items")
+    checklists_t = _table(conn, "checklists")
+    cards_t = _table(conn, "cards")
+    row = conn.execute(
+        select(items_t, cards_t.c.board_id.label("board_id"), cards_t.c.id.label("card_id"))
+        .select_from(
+            items_t
+            .join(checklists_t, items_t.c.checklist_id == checklists_t.c.id)
+            .join(cards_t, checklists_t.c.card_id == cards_t.c.id)
+        )
+        .where(and_(items_t.c.id == item_id, cards_t.c.board_id == board_id))
+        .limit(1)
+    ).first()
+    return dict(row._mapping) if row else None
 
 
 def create_app() -> FastAPI:
@@ -363,13 +533,18 @@ def create_app() -> FastAPI:
         with transaction(engine) as conn:
             boards = _user_boards(conn, context.user_id)
             stats = _dashboard_stats(conn, context.user_id)
+            board_ids = _user_board_ids(conn, context.user_id)
             audit = _table(conn, "sys_audit_log")
             users = _table(conn, "sys_users")
-            recent = conn.execute(
+            recent_query = (
                 select(audit, users.c.name.label("actor_name"), users.c.avatar_color.label("actor_color"))
                 .outerjoin(users, audit.c.user_id == users.c.id)
-                .order_by(desc(audit.c.occurred_at)).limit(10)
-            ).all()
+            )
+            if board_ids:
+                recent_query = recent_query.where(audit.c.board_id.in_(board_ids))
+            else:
+                recent_query = recent_query.where(audit.c.id == -1)
+            recent = conn.execute(recent_query.order_by(desc(audit.c.occurred_at)).limit(10)).all()
             recent_activity = []
             for row in recent:
                 m = row._mapping
@@ -404,16 +579,15 @@ def create_app() -> FastAPI:
             result = conn.execute(boards_t.insert().values(name=name, slug=slug, description=description or None, position=0, background_color=bg_color, created_by=context.user_id))
             board_id = result.inserted_primary_key[0]
             conn.execute(members_t.insert().values(board_id=board_id, user_id=context.user_id, role="owner"))
+            log_audit(conn, context, "board", "created board", board_id=board_id, object_id=board_id, after={"name": name, "slug": slug})
         return RedirectResponse(f"/boards/{slug}", status_code=303)
 
     @app.get("/boards/{slug}/edit", response_class=HTMLResponse)
     def board_edit_form(request: Request, slug: str, context: CurrentContext):
         with transaction(engine) as conn:
-            boards_t = _table(conn, "sys_boards")
-            board = conn.execute(select(boards_t).where(boards_t.c.slug == slug).limit(1)).first()
+            board = _board_with_access(conn, context, slug, min_role="owner")
             if board is None:
                 return templates.TemplateResponse(request, "error.html", {"message": "Board not found", "context": context}, status_code=404)
-            board = dict(board._mapping)
         return templates.TemplateResponse(request, "board_form.html", {"board": board, "is_new": False, "context": context})
 
     @app.post("/boards/{slug}/edit")
@@ -423,34 +597,38 @@ def create_app() -> FastAPI:
         description = form.get("description", "").strip()
         bg_color = form.get("background_color", "").strip() or None
         with transaction(engine) as conn:
-            boards_t = _table(conn, "sys_boards")
-            row = conn.execute(select(boards_t).where(boards_t.c.slug == slug).limit(1)).first()
-            if row is None:
+            board = _board_with_access(conn, context, slug, min_role="owner")
+            if board is None:
                 return templates.TemplateResponse(request, "error.html", {"message": "Board not found", "context": context}, status_code=404)
-            conn.execute(boards_t.update().where(boards_t.c.id == row._mapping["id"]).values(name=name, description=description or None, background_color=bg_color))
+            boards_t = _table(conn, "sys_boards")
+            conn.execute(boards_t.update().where(boards_t.c.id == board["id"]).values(name=name, description=description or None, background_color=bg_color))
+            log_audit(conn, context, "board", "updated board", board_id=board["id"], object_id=board["id"], after={"name": name})
         return RedirectResponse(f"/boards/{slug}", status_code=303)
 
     @app.post("/boards/{slug}/archive")
     def board_archive(slug: str, context: CurrentContext):
         from datetime import datetime
         with transaction(engine) as conn:
+            board = _board_with_access(conn, context, slug, min_role="owner")
+            if board is None:
+                return RedirectResponse("/", status_code=303)
             boards_t = _table(conn, "sys_boards")
-            row = conn.execute(select(boards_t).where(boards_t.c.slug == slug).limit(1)).first()
-            if row is not None:
-                conn.execute(boards_t.update().where(boards_t.c.id == row._mapping["id"]).values(archived=True, archived_at=datetime.now()))
+            conn.execute(boards_t.update().where(boards_t.c.id == board["id"]).values(archived=True, archived_at=datetime.now()))
+            log_audit(conn, context, "board", "archived board", board_id=board["id"], object_id=board["id"], after={"name": board["name"]})
         return RedirectResponse("/", status_code=303)
 
     @app.post("/boards/{slug}/delete")
     def board_delete(slug: str, context: CurrentContext):
         with transaction(engine) as conn:
+            board = _board_with_access(conn, context, slug, min_role="owner")
+            if board is None:
+                return RedirectResponse("/", status_code=303)
             boards_t = _table(conn, "sys_boards")
             members_t = _table(conn, "sys_board_members")
             columns_t = _table(conn, "columns")
             cards_t = _table(conn, "cards")
-            row = conn.execute(select(boards_t).where(boards_t.c.slug == slug).limit(1)).first()
-            if row is None:
-                return RedirectResponse("/", status_code=303)
-            bid = row._mapping["id"]
+            bid = board["id"]
+            log_audit(conn, context, "board", "deleted board", board_id=bid, object_id=bid, before={"name": board["name"]})
             conn.execute(cards_t.delete().where(cards_t.c.board_id == bid))
             conn.execute(columns_t.delete().where(columns_t.c.board_id == bid))
             conn.execute(members_t.delete().where(members_t.c.board_id == bid))
@@ -473,11 +651,13 @@ def create_app() -> FastAPI:
 
             cols_data, board_labels, _ = _enrich_board_cards(conn, board["id"])
             board_members = _board_members(conn, board["id"])
+            watching_board = is_watching_board(conn, board["id"], context.user_id)
             boards_sidebar = _user_boards(conn, context.user_id)
 
         return templates.TemplateResponse(request, "board_view.html", {
             "board": board, "columns": cols_data,
             "labels": board_labels, "board_members": board_members,
+            "watching_board": watching_board,
             "boards": boards_sidebar, "active_board": board["id"], "context": context, "today": date.today(),
         })
 
@@ -528,8 +708,18 @@ def create_app() -> FastAPI:
             except ValueError:
                 due_val = None
         with transaction(engine) as conn:
+            board = _board_with_access(conn, context, slug)
+            if board is None:
+                return JSONResponse({"ok": False}, status_code=404)
             cards_t = _table(conn, "cards")
-            conn.execute(cards_t.update().where(cards_t.c.id == card_id).values(due_date=due_val))
+            result = conn.execute(
+                cards_t.update()
+                .where(and_(cards_t.c.id == card_id, cards_t.c.board_id == board["id"]))
+                .values(due_date=due_val)
+            )
+            if result.rowcount == 0:
+                return JSONResponse({"ok": False}, status_code=404)
+            log_audit(conn, context, "card", "changed due date", board_id=board["id"], object_id=card_id, after={"due_date": str(due_val) if due_val else None})
         return JSONResponse({"ok": True})
 
     # --- Columns ---
@@ -544,10 +734,15 @@ def create_app() -> FastAPI:
         if not name:
             return RedirectResponse(f"/boards/{slug}", status_code=303)
         with transaction(engine) as conn:
-            bid = _get_board_id(conn, slug)
+            board = _board_with_access(conn, context, slug, min_role="editor")
+            if board is None:
+                return RedirectResponse("/", status_code=303)
+            bid = board["id"]
             columns_t = _table(conn, "columns")
             max_pos = conn.execute(select(func.max(columns_t.c.position)).where(columns_t.c.board_id == bid)).scalar() or 0
-            conn.execute(columns_t.insert().values(board_id=bid, name=name, position=max_pos + 1, color=color, wip_limit=wip))
+            result = conn.execute(columns_t.insert().values(board_id=bid, name=name, position=max_pos + 1, color=color, wip_limit=wip))
+            col_id = result.inserted_primary_key[0]
+            log_audit(conn, context, "column", "created column", board_id=bid, object_id=col_id, after={"name": name})
         return RedirectResponse(f"/boards/{slug}", status_code=303)
 
     @app.post("/boards/{slug}/columns/{col_id}/edit")
@@ -558,15 +753,25 @@ def create_app() -> FastAPI:
         wip_raw = form.get("wip_limit", "").strip()
         wip = int(wip_raw) if wip_raw.isdigit() else None
         with transaction(engine) as conn:
+            board = _board_with_access(conn, context, slug, min_role="editor")
+            if board is None or _column_for_board(conn, board["id"], col_id) is None:
+                return RedirectResponse(f"/boards/{slug}", status_code=303)
             columns_t = _table(conn, "columns")
             conn.execute(columns_t.update().where(columns_t.c.id == col_id).values(name=name, color=color, wip_limit=wip))
+            log_audit(conn, context, "column", "renamed column", board_id=board["id"], object_id=col_id, after={"name": name})
         return RedirectResponse(f"/boards/{slug}", status_code=303)
 
     @app.post("/boards/{slug}/columns/{col_id}/delete")
     def column_delete(slug: str, col_id: int, context: CurrentContext):
         with transaction(engine) as conn:
+            board = _board_with_access(conn, context, slug, min_role="editor")
+            if board is None or _column_for_board(conn, board["id"], col_id) is None:
+                return RedirectResponse(f"/boards/{slug}", status_code=303)
             cards_t = _table(conn, "cards")
             columns_t = _table(conn, "columns")
+            col = _column_for_board(conn, board["id"], col_id)
+            if col:
+                log_audit(conn, context, "column", "deleted column", board_id=board["id"], object_id=col_id, before={"name": col["name"]})
             conn.execute(cards_t.delete().where(cards_t.c.column_id == col_id))
             conn.execute(columns_t.delete().where(columns_t.c.id == col_id))
         return RedirectResponse(f"/boards/{slug}", status_code=303)
@@ -576,9 +781,16 @@ def create_app() -> FastAPI:
         data = json.loads(await request.body())
         order = data.get("order", [])
         with transaction(engine) as conn:
+            board = _board_with_access(conn, context, slug, min_role="editor")
+            if board is None:
+                return JSONResponse({"ok": False}, status_code=404)
             columns_t = _table(conn, "columns")
             for i, col_id in enumerate(order):
+                col = _column_for_board(conn, board["id"], int(col_id))
+                if col is None:
+                    return JSONResponse({"ok": False}, status_code=404)
                 conn.execute(columns_t.update().where(columns_t.c.id == int(col_id)).values(position=i))
+            log_audit(conn, context, "column", "reordered columns", board_id=board["id"])
         return JSONResponse({"ok": True})
 
     # --- Cards ---
@@ -590,12 +802,16 @@ def create_app() -> FastAPI:
         if not title:
             return RedirectResponse(f"/boards/{slug}", status_code=303)
         with transaction(engine) as conn:
-            bid = _get_board_id(conn, slug)
-            if not bid:
+            board = _board_with_access(conn, context, slug, min_role="editor")
+            if board is None or _column_for_board(conn, board["id"], col_id) is None:
                 return RedirectResponse("/", status_code=303)
+            bid = board["id"]
             cards_t = _table(conn, "cards")
             max_pos = conn.execute(select(func.max(cards_t.c.position)).where(cards_t.c.column_id == col_id)).scalar() or 0
-            conn.execute(cards_t.insert().values(board_id=bid, column_id=col_id, title=title, position=max_pos + 1, created_by=context.user_id))
+            result = conn.execute(cards_t.insert().values(board_id=bid, column_id=col_id, title=title, position=max_pos + 1, created_by=context.user_id))
+            card_id = result.inserted_primary_key[0]
+            ensure_card_watcher(conn, card_id, context.user_id)
+            log_audit(conn, context, "card", "created card", board_id=bid, object_id=card_id, after={"title": title, "column_id": col_id})
         return RedirectResponse(f"/boards/{slug}", status_code=303)
 
     @app.get("/boards/{slug}/cards/{card_id}", response_class=HTMLResponse)
@@ -662,12 +878,22 @@ def create_app() -> FastAPI:
                     cover_attachment = dict(cover_row._mapping)
 
             boards_sidebar = _user_boards(conn, context.user_id)
+            card_watchers = get_card_watchers(conn, card_id)
+            watching_card = is_watching_card(conn, card_id, context.user_id)
+            members_with_email = conn.execute(
+                select(users_t.c.id, users_t.c.name, users_t.c.email, users_t.c.avatar_color)
+                .select_from(members_t.join(users_t, members_t.c.user_id == users_t.c.id))
+                .where(members_t.c.board_id == card["board_id"])
+            ).all()
 
         return templates.TemplateResponse(request, "card_modal.html", {
             "card": card, "all_labels": [dict(l._mapping) for l in all_labels],
             "card_label_ids": card_label_ids, "comments": [dict(c._mapping) for c in comments],
             "attachments": [dict(a._mapping) for a in attachments],
-            "checklists": checklist_data, "board_members": [dict(m._mapping) for m in board_members],
+            "checklists": checklist_data,
+            "board_members": [dict(m._mapping) for m in board_members],
+            "board_members_full": [dict(m._mapping) for m in members_with_email],
+            "card_watchers": card_watchers, "watching_card": watching_card,
             "vote_count": vote_count, "has_voted": has_voted,
             "voting_enabled": voting_enabled, "cover_attachment": cover_attachment,
             "slug": slug, "context": context, "boards": boards_sidebar,
@@ -679,12 +905,16 @@ def create_app() -> FastAPI:
         title = form.get("title", "").strip()
         description = form.get("description", "").strip()
         with transaction(engine) as conn:
+            board = _board_with_access(conn, context, slug, min_role="editor")
+            if board is None or _card_for_board(conn, board["id"], card_id) is None:
+                return RedirectResponse(f"/boards/{slug}", status_code=303)
             cards_t = _table(conn, "cards")
             values = {}
             if title:
                 values["title"] = title
             values["description"] = description or None
             conn.execute(cards_t.update().where(cards_t.c.id == card_id).values(**values))
+            log_audit(conn, context, "card", "updated card", board_id=board["id"], object_id=card_id, after={"title": title or None})
         return RedirectResponse(f"/boards/{slug}/cards/{card_id}", status_code=303)
 
     @app.post("/boards/{slug}/cards/{card_id}/move")
@@ -693,16 +923,62 @@ def create_app() -> FastAPI:
         new_col = int(data.get("column_id"))
         new_pos = int(data.get("position", 0))
         with transaction(engine) as conn:
+            board = _board_with_access(conn, context, slug, min_role="editor")
+            if board is None:
+                return JSONResponse({"ok": False}, status_code=404)
+            if _column_for_board(conn, board["id"], new_col) is None:
+                return JSONResponse({"ok": False}, status_code=404)
             cards_t = _table(conn, "cards")
+            m = _card_for_board(conn, board["id"], card_id)
+            if m:
+                notify_card_moved(
+                    conn,
+                    card_id=card_id,
+                    actor_id=context.user_id,
+                    board_id=m["board_id"],
+                    card_title=m["title"],
+                )
+            else:
+                return JSONResponse({"ok": False}, status_code=404)
+            columns_t = _table(conn, "columns")
+            from_row = conn.execute(select(columns_t.c.name).where(columns_t.c.id == m["column_id"]).limit(1)).first()
+            to_row = conn.execute(select(columns_t.c.name).where(columns_t.c.id == new_col).limit(1)).first()
+            from_col = from_row._mapping["name"] if from_row else "?"
+            to_col = to_row._mapping["name"] if to_row else "?"
             conn.execute(cards_t.update().where(cards_t.c.id == card_id).values(column_id=new_col, position=new_pos))
+            log_audit(
+                conn, context, "card", "moved card", board_id=board["id"], object_id=card_id,
+                after={"title": m["title"], "from_column": from_col, "to_column": to_col, "column_id": new_col},
+            )
         return JSONResponse({"ok": True})
+
     @app.post("/boards/{slug}/cards/{card_id}/assign")
     async def card_assign(request: Request, slug: str, card_id: int, context: CurrentContext):
         form = dict(await request.form())
         assignee = form.get("assigned_to")
         with transaction(engine) as conn:
+            board = _board_with_access(conn, context, slug, min_role="editor")
+            if board is None:
+                return RedirectResponse(f"/boards/{slug}", status_code=303)
             cards_t = _table(conn, "cards")
-            conn.execute(cards_t.update().where(cards_t.c.id == card_id).values(assigned_to=int(assignee) if assignee else None))
+            card = _card_for_board(conn, board["id"], card_id)
+            if card is None:
+                return RedirectResponse(f"/boards/{slug}", status_code=303)
+            old_assignee = card["assigned_to"]
+            new_assignee = int(assignee) if assignee else None
+            conn.execute(cards_t.update().where(cards_t.c.id == card_id).values(assigned_to=new_assignee))
+            if new_assignee and new_assignee != old_assignee:
+                m = card
+                ensure_card_watcher(conn, card_id, new_assignee)
+                notify_assignment(
+                    conn,
+                    assignee_id=new_assignee,
+                    actor_id=context.user_id,
+                    board_id=m["board_id"],
+                    card_id=card_id,
+                    card_title=m["title"],
+                )
+            log_audit(conn, context, "card", "assigned user", board_id=board["id"], object_id=card_id, after={"assigned_to": new_assignee})
         return RedirectResponse(f"/boards/{slug}/cards/{card_id}", status_code=303)
 
     @app.post("/boards/{slug}/cards/{card_id}/priority")
@@ -710,8 +986,12 @@ def create_app() -> FastAPI:
         form = dict(await request.form())
         priority = int(form.get("priority", 0))
         with transaction(engine) as conn:
+            board = _board_with_access(conn, context, slug, min_role="editor")
+            if board is None or _card_for_board(conn, board["id"], card_id) is None:
+                return RedirectResponse(f"/boards/{slug}", status_code=303)
             cards_t = _table(conn, "cards")
             conn.execute(cards_t.update().where(cards_t.c.id == card_id).values(priority=priority))
+            log_audit(conn, context, "card", "changed priority", board_id=board["id"], object_id=card_id, after={"priority": priority})
         return RedirectResponse(f"/boards/{slug}/cards/{card_id}", status_code=303)
 
     @app.post("/boards/{slug}/cards/{card_id}/due")
@@ -726,26 +1006,41 @@ def create_app() -> FastAPI:
             except ValueError:
                 due_val = None
         with transaction(engine) as conn:
+            board = _board_with_access(conn, context, slug, min_role="editor")
+            if board is None or _card_for_board(conn, board["id"], card_id) is None:
+                return RedirectResponse(f"/boards/{slug}", status_code=303)
             cards_t = _table(conn, "cards")
             conn.execute(cards_t.update().where(cards_t.c.id == card_id).values(due_date=due_val))
+            log_audit(conn, context, "card", "changed due date", board_id=board["id"], object_id=card_id, after={"due_date": str(due_val) if due_val else None})
         return RedirectResponse(f"/boards/{slug}/cards/{card_id}", status_code=303)
 
     @app.post("/boards/{slug}/cards/{card_id}/complete")
     def card_complete(slug: str, card_id: int, context: CurrentContext):
         from openboard.core.schema import utcnow
         with transaction(engine) as conn:
+            board = _board_with_access(conn, context, slug, min_role="editor")
+            if board is None:
+                return RedirectResponse(f"/boards/{slug}", status_code=303)
             cards_t = _table(conn, "cards")
-            card = conn.execute(select(cards_t).where(cards_t.c.id == card_id).limit(1)).first()
+            card = _card_for_board(conn, board["id"], card_id)
             if card is None:
                 return RedirectResponse(f"/boards/{slug}", status_code=303)
-            new_val = not card._mapping["completed"]
+            new_val = not card["completed"]
             conn.execute(cards_t.update().where(cards_t.c.id == card_id).values(completed=new_val, completed_at=utcnow() if new_val else None, completed_by=context.user_id if new_val else None))
+            log_audit(conn, context, "card", "completed card" if new_val else "reopened card", board_id=board["id"], object_id=card_id, after={"title": card["title"]})
         return RedirectResponse(f"/boards/{slug}/cards/{card_id}", status_code=303)
 
     @app.post("/boards/{slug}/cards/{card_id}/delete")
     def card_delete(slug: str, card_id: int, context: CurrentContext):
         with transaction(engine) as conn:
+            board = _board_with_access(conn, context, slug, min_role="editor")
+            if board is None:
+                return RedirectResponse(f"/boards/{slug}", status_code=303)
+            card = _card_for_board(conn, board["id"], card_id)
+            if card is None:
+                return RedirectResponse(f"/boards/{slug}", status_code=303)
             cards_t = _table(conn, "cards")
+            log_audit(conn, context, "card", "deleted card", board_id=board["id"], object_id=card_id, before={"title": card["title"]})
             conn.execute(cards_t.delete().where(cards_t.c.id == card_id))
         return RedirectResponse(f"/boards/{slug}", status_code=303)
 
@@ -753,8 +1048,13 @@ def create_app() -> FastAPI:
     def card_archive(slug: str, card_id: int, context: CurrentContext):
         from openboard.core.schema import utcnow
         with transaction(engine) as conn:
+            board = _board_with_access(conn, context, slug, min_role="editor")
+            card = None if board is None else _card_for_board(conn, board["id"], card_id)
+            if card is None:
+                return RedirectResponse(f"/boards/{slug}", status_code=303)
             cards_t = _table(conn, "cards")
             conn.execute(cards_t.update().where(cards_t.c.id == card_id).values(archived=True, archived_at=utcnow()))
+            log_audit(conn, context, "card", "archived card", board_id=board["id"], object_id=card_id, after={"title": card["title"]})
         return RedirectResponse(f"/boards/{slug}", status_code=303)
 
     # --- Labels ---
@@ -767,10 +1067,15 @@ def create_app() -> FastAPI:
         if not name:
             return RedirectResponse(f"/boards/{slug}", status_code=303)
         with transaction(engine) as conn:
+            board = _board_with_access(conn, context, slug, min_role="editor")
+            if board is None:
+                return RedirectResponse(f"/boards/{slug}", status_code=303)
             labels_t = _table(conn, "labels")
-            bid = _get_board_id(conn, slug)
+            bid = board["id"]
             max_pos = conn.execute(select(func.max(labels_t.c.position)).where(labels_t.c.board_id == bid)).scalar() or 0
-            conn.execute(labels_t.insert().values(board_id=bid, name=name, color=color, position=max_pos + 1))
+            result = conn.execute(labels_t.insert().values(board_id=bid, name=name, color=color, position=max_pos + 1))
+            label_id = result.inserted_primary_key[0]
+            log_audit(conn, context, "label", "created label", board_id=bid, object_id=label_id, after={"name": name})
         return RedirectResponse(f"/boards/{slug}", status_code=303)
 
     @app.post("/boards/{slug}/cards/{card_id}/labels")
@@ -778,10 +1083,22 @@ def create_app() -> FastAPI:
         form = await request.form()
         label_ids = [int(v) for v in form.getlist("label_ids") if str(v).isdigit()]
         with transaction(engine) as conn:
+            board = _board_with_access(conn, context, slug, min_role="editor")
+            if board is None or _card_for_board(conn, board["id"], card_id) is None:
+                return RedirectResponse(f"/boards/{slug}", status_code=303)
+            labels_t = _table(conn, "labels")
+            valid_label_ids = {
+                r._mapping["id"]
+                for r in conn.execute(
+                    select(labels_t.c.id).where(labels_t.c.board_id == board["id"])
+                ).all()
+            }
             card_labels_t = _table(conn, "card_labels")
             conn.execute(card_labels_t.delete().where(card_labels_t.c.card_id == card_id))
             for lid in label_ids:
-                conn.execute(card_labels_t.insert().values(card_id=card_id, label_id=lid))
+                if lid in valid_label_ids:
+                    conn.execute(card_labels_t.insert().values(card_id=card_id, label_id=lid))
+            log_audit(conn, context, "card", "added label", board_id=board["id"], object_id=card_id, after={"label_ids": label_ids})
         return RedirectResponse(f"/boards/{slug}/cards/{card_id}", status_code=303)
 
     # --- Comments ---
@@ -793,14 +1110,50 @@ def create_app() -> FastAPI:
         if not body:
             return RedirectResponse(f"/boards/{slug}/cards/{card_id}", status_code=303)
         with transaction(engine) as conn:
+            board = _board_with_access(conn, context, slug, min_role="editor")
+            if board is None:
+                return RedirectResponse(f"/boards/{slug}", status_code=303)
+            card_m = _card_for_board(conn, board["id"], card_id)
+            if card_m is None:
+                return RedirectResponse(f"/boards/{slug}", status_code=303)
             comments_t = _table(conn, "comments")
-            conn.execute(comments_t.insert().values(card_id=card_id, user_id=context.user_id, body=body))
+            result = conn.execute(comments_t.insert().values(card_id=card_id, user_id=context.user_id, body=body))
+            comment_id = result.inserted_primary_key[0]
+            ensure_card_watcher(conn, card_id, context.user_id)
+            notify_mentions(
+                conn,
+                body=body,
+                board_id=card_m["board_id"],
+                card_id=card_id,
+                comment_id=comment_id,
+                actor_id=context.user_id,
+                card_title=card_m["title"],
+            )
+            notify_comment(
+                conn,
+                card_id=card_id,
+                comment_id=comment_id,
+                actor_id=context.user_id,
+                board_id=card_m["board_id"],
+                card_title=card_m["title"],
+                body=body,
+            )
+            log_audit(conn, context, "comment", "commented", board_id=card_m["board_id"], object_id=card_id, after={"comment_id": comment_id})
         return RedirectResponse(f"/boards/{slug}/cards/{card_id}", status_code=303)
 
     @app.post("/boards/{slug}/comments/{comment_id}/delete")
     def comment_delete(slug: str, comment_id: int, context: CurrentContext):
         with transaction(engine) as conn:
+            board = _board_with_access(conn, context, slug, min_role="editor")
+            if board is None:
+                return RedirectResponse(f"/boards/{slug}", status_code=303)
+            comment = _comment_for_board(conn, board["id"], comment_id)
+            if comment is None:
+                return RedirectResponse(f"/boards/{slug}", status_code=303)
+            if comment["user_id"] != context.user_id and not context.is_admin:
+                return RedirectResponse(f"/boards/{slug}", status_code=303)
             comments_t = _table(conn, "comments")
+            log_audit(conn, context, "comment", "deleted comment", board_id=board["id"], object_id=comment_id)
             conn.execute(comments_t.delete().where(comments_t.c.id == comment_id))
         return RedirectResponse(f"/boards/{slug}", status_code=303)
 
@@ -825,6 +1178,12 @@ def create_app() -> FastAPI:
             return templates.TemplateResponse(request, "error.html",
                 {"message": "File too large (max 10 MB)", "context": context}, status_code=413)
 
+        with transaction(engine) as conn:
+            board = _board_with_access(conn, context, slug, min_role="editor")
+            if board is None or _card_for_board(conn, board["id"], card_id) is None:
+                return RedirectResponse(f"/boards/{slug}", status_code=303)
+            board_id = board["id"]
+
         filename = getattr(upload, "filename", "") or "unnamed"
         mime_type = getattr(upload, "content_type", "") or ""
         is_image = mime_type.startswith("image/")
@@ -843,6 +1202,7 @@ def create_app() -> FastAPI:
                 file_size=len(content), mime_type=mime_type, is_image=is_image,
                 uploaded_by=context.user_id,
             ))
+            log_audit(conn, context, "attachment", "uploaded file", board_id=board_id, object_id=card_id, after={"filename": filename})
         return RedirectResponse(f"/boards/{slug}/cards/{card_id}", status_code=303)
 
     @app.get("/boards/{slug}/attachments/{att_id}")
@@ -851,11 +1211,12 @@ def create_app() -> FastAPI:
 
         from fastapi.responses import FileResponse
         with transaction(engine) as conn:
-            att_t = _table(conn, "attachments")
-            row = conn.execute(select(att_t).where(att_t.c.id == att_id).limit(1)).first()
-            if row is None:
+            board = _board_with_access(conn, context, slug)
+            if board is None:
                 return RedirectResponse(f"/boards/{slug}", status_code=303)
-            m = dict(row._mapping)
+            m = _attachment_for_board(conn, board["id"], att_id)
+            if m is None:
+                return RedirectResponse(f"/boards/{slug}", status_code=303)
         path = m["stored_filename"]
         if not Path(path).exists():
             return RedirectResponse(f"/boards/{slug}", status_code=303)
@@ -865,27 +1226,43 @@ def create_app() -> FastAPI:
     def attachment_delete(slug: str, att_id: int, context: CurrentContext):
         from pathlib import Path
         with transaction(engine) as conn:
+            board = _board_with_access(conn, context, slug, min_role="editor")
+            if board is None:
+                return RedirectResponse(f"/boards/{slug}", status_code=303)
             att_t = _table(conn, "attachments")
-            row = conn.execute(select(att_t).where(att_t.c.id == att_id).limit(1)).first()
-            if row:
-                p = Path(row._mapping["stored_filename"])
+            attachment = _attachment_for_board(conn, board["id"], att_id)
+            if attachment:
+                p = Path(attachment["stored_filename"])
                 if p.exists():
                     p.unlink()
+                log_audit(conn, context, "attachment", "deleted file", board_id=board["id"], object_id=att_id, before={"filename": attachment["filename"]})
                 conn.execute(att_t.delete().where(att_t.c.id == att_id))
         return RedirectResponse(f"/boards/{slug}", status_code=303)
 
     @app.post("/boards/{slug}/cards/{card_id}/attachments/{att_id}/cover")
     def attachment_set_cover(slug: str, card_id: int, att_id: int, context: CurrentContext):
         with transaction(engine) as conn:
+            board = _board_with_access(conn, context, slug, min_role="editor")
+            if board is None:
+                return RedirectResponse(f"/boards/{slug}", status_code=303)
+            card = _card_for_board(conn, board["id"], card_id)
+            attachment = _attachment_for_board(conn, board["id"], att_id)
+            if card is None or attachment is None or attachment["card_id"] != card_id:
+                return RedirectResponse(f"/boards/{slug}/cards/{card_id}", status_code=303)
             cards_t = _table(conn, "cards")
             conn.execute(cards_t.update().where(cards_t.c.id == card_id).values(cover_attachment_id=att_id))
+            log_audit(conn, context, "card", "set cover", board_id=board["id"], object_id=card_id)
         return RedirectResponse(f"/boards/{slug}/cards/{card_id}", status_code=303)
 
     @app.post("/boards/{slug}/cards/{card_id}/remove-cover")
     def card_remove_cover(slug: str, card_id: int, context: CurrentContext):
         with transaction(engine) as conn:
+            board = _board_with_access(conn, context, slug, min_role="editor")
+            if board is None or _card_for_board(conn, board["id"], card_id) is None:
+                return RedirectResponse(f"/boards/{slug}", status_code=303)
             cards_t = _table(conn, "cards")
             conn.execute(cards_t.update().where(cards_t.c.id == card_id).values(cover_attachment_id=None))
+            log_audit(conn, context, "card", "removed cover", board_id=board["id"], object_id=card_id)
         return RedirectResponse(f"/boards/{slug}/cards/{card_id}", status_code=303)
 
     # --- Voting ---
@@ -895,20 +1272,28 @@ def create_app() -> FastAPI:
         from openboard.core.schema import utcnow
         from sqlalchemy import and_ as _and
         with transaction(engine) as conn:
+            board = _board_with_access(conn, context, slug)
+            if board is None or _card_for_board(conn, board["id"], card_id) is None:
+                return RedirectResponse(f"/boards/{slug}", status_code=303)
             votes_t = _table(conn, "card_votes")
             existing = conn.execute(
                 select(votes_t.c.id).where(_and(votes_t.c.card_id == card_id, votes_t.c.user_id == context.user_id)).limit(1)
             ).first()
             if existing is None:
                 conn.execute(votes_t.insert().values(card_id=card_id, user_id=context.user_id, voted_at=utcnow()))
+                log_audit(conn, context, "card", "voted", board_id=board["id"], object_id=card_id)
         return RedirectResponse(f"/boards/{slug}/cards/{card_id}", status_code=303)
 
     @app.post("/boards/{slug}/cards/{card_id}/unvote")
     def card_unvote(slug: str, card_id: int, context: CurrentContext):
         from sqlalchemy import and_ as _and
         with transaction(engine) as conn:
+            board = _board_with_access(conn, context, slug)
+            if board is None or _card_for_board(conn, board["id"], card_id) is None:
+                return RedirectResponse(f"/boards/{slug}", status_code=303)
             votes_t = _table(conn, "card_votes")
             conn.execute(votes_t.delete().where(_and(votes_t.c.card_id == card_id, votes_t.c.user_id == context.user_id)))
+            log_audit(conn, context, "card", "unvoted", board_id=board["id"], object_id=card_id)
         return RedirectResponse(f"/boards/{slug}/cards/{card_id}", status_code=303)
 
     # --- Checklists ---
@@ -918,16 +1303,26 @@ def create_app() -> FastAPI:
         form = dict(await request.form())
         title = form.get("title", "Checklist").strip() or "Checklist"
         with transaction(engine) as conn:
+            board = _board_with_access(conn, context, slug, min_role="editor")
+            if board is None or _card_for_board(conn, board["id"], card_id) is None:
+                return RedirectResponse(f"/boards/{slug}", status_code=303)
             cl_t = _table(conn, "checklists")
             max_pos = conn.execute(select(func.max(cl_t.c.position)).where(cl_t.c.card_id == card_id)).scalar() or 0
-            conn.execute(cl_t.insert().values(card_id=card_id, title=title, position=max_pos + 1))
+            result = conn.execute(cl_t.insert().values(card_id=card_id, title=title, position=max_pos + 1))
+            cl_id = result.inserted_primary_key[0]
+            log_audit(conn, context, "checklist", "created checklist", board_id=board["id"], object_id=card_id, after={"title": title, "checklist_id": cl_id})
         return RedirectResponse(f"/boards/{slug}/cards/{card_id}", status_code=303)
 
     @app.post("/boards/{slug}/checklists/{cl_id}/delete")
     def checklist_delete(slug: str, cl_id: int, context: CurrentContext):
         with transaction(engine) as conn:
+            board = _board_with_access(conn, context, slug, min_role="editor")
+            checklist = None if board is None else _checklist_for_board(conn, board["id"], cl_id)
+            if checklist is None:
+                return RedirectResponse(f"/boards/{slug}", status_code=303)
             cl_t = _table(conn, "checklists")
             items_t = _table(conn, "checklist_items")
+            log_audit(conn, context, "checklist", "deleted checklist", board_id=board["id"], object_id=checklist["card_id"], before={"title": checklist.get("title")})
             conn.execute(items_t.delete().where(items_t.c.checklist_id == cl_id))
             conn.execute(cl_t.delete().where(cl_t.c.id == cl_id))
         return RedirectResponse(f"/boards/{slug}", status_code=303)
@@ -939,19 +1334,24 @@ def create_app() -> FastAPI:
         if not text:
             return RedirectResponse(f"/boards/{slug}", status_code=303)
         with transaction(engine) as conn:
-            cl_t = _table(conn, "checklists")
-            cl_row = conn.execute(select(cl_t.c.id).where(cl_t.c.id == cl_id).limit(1)).first()
-            if cl_row is None:
+            board = _board_with_access(conn, context, slug, min_role="editor")
+            checklist = None if board is None else _checklist_for_board(conn, board["id"], cl_id)
+            if checklist is None:
                 return RedirectResponse(f"/boards/{slug}", status_code=303)
             items_t = _table(conn, "checklist_items")
             max_pos = conn.execute(select(func.max(items_t.c.position)).where(items_t.c.checklist_id == cl_id)).scalar() or 0
             conn.execute(items_t.insert().values(checklist_id=cl_id, text=text, position=max_pos + 1))
+            log_audit(conn, context, "checklist", "added checklist item", board_id=board["id"], object_id=checklist["card_id"], after={"text": text})
         return RedirectResponse(f"/boards/{slug}", status_code=303)
 
     @app.post("/boards/{slug}/checklists/items/{item_id}/toggle")
     def checklist_item_toggle(slug: str, item_id: int, context: CurrentContext):
         from openboard.core.schema import utcnow
         with transaction(engine) as conn:
+            board = _board_with_access(conn, context, slug, min_role="editor")
+            item = None if board is None else _checklist_item_for_board(conn, board["id"], item_id)
+            if item is None:
+                return RedirectResponse(f"/boards/{slug}", status_code=303)
             items_t = _table(conn, "checklist_items")
             row = conn.execute(select(items_t).where(items_t.c.id == item_id).limit(1)).first()
             if row:
@@ -959,19 +1359,123 @@ def create_app() -> FastAPI:
                 conn.execute(items_t.update().where(items_t.c.id == item_id).values(
                     checked=new_val, completed_at=utcnow() if new_val else None,
                 ))
+                if new_val:
+                    log_audit(conn, context, "checklist", "checked checklist item", board_id=board["id"], object_id=item["card_id"], after={"text": row._mapping.get("text")})
         return RedirectResponse(f"/boards/{slug}", status_code=303)
 
     @app.post("/boards/{slug}/checklists/items/{item_id}/delete")
     def checklist_item_delete(slug: str, item_id: int, context: CurrentContext):
         with transaction(engine) as conn:
+            board = _board_with_access(conn, context, slug, min_role="editor")
+            item = None if board is None else _checklist_item_for_board(conn, board["id"], item_id)
+            if item is None:
+                return RedirectResponse(f"/boards/{slug}", status_code=303)
             items_t = _table(conn, "checklist_items")
+            log_audit(conn, context, "checklist", "deleted checklist item", board_id=board["id"], object_id=item["card_id"])
             conn.execute(items_t.delete().where(items_t.c.id == item_id))
         return RedirectResponse(f"/boards/{slug}", status_code=303)
 
     # --- Stub routes (placeholders for upcoming phases) ---
 
+    # --- Notifications & Watch ---
+
+    @app.get("/notifications", response_class=HTMLResponse)
+    def notifications_page(request: Request, context: CurrentContext):
+        with transaction(engine) as conn:
+            items = fetch_notifications(conn, context.user_id, limit=100)
+            count = unread_count(conn, context.user_id)
+            boards_sidebar = _user_boards(conn, context.user_id)
+        return templates.TemplateResponse(request, "notifications.html", {
+            "notifications": items,
+            "unread_count": count,
+            "context": context,
+            "boards": boards_sidebar,
+        })
+
+    @app.get("/api/notifications/unread")
+    def api_notifications_unread(context: CurrentContext):
+        with transaction(engine) as conn:
+            count = unread_count(conn, context.user_id)
+            items = fetch_notifications(conn, context.user_id, limit=10)
+        return JSONResponse({
+            "count": count,
+            "notifications": [
+                {
+                    "id": n["id"],
+                    "text": n["text"],
+                    "url": n["url"],
+                    "time_ago": n["time_ago"],
+                    "read": n["read"],
+                    "actor_name": n.get("actor_name"),
+                    "actor_color": n.get("actor_color"),
+                }
+                for n in items
+            ],
+        })
+
+    @app.get("/notifications/panel", response_class=HTMLResponse)
+    def notifications_panel(request: Request, context: CurrentContext):
+        with transaction(engine) as conn:
+            items = fetch_notifications(conn, context.user_id, limit=10)
+        return templates.TemplateResponse(request, "partials/notifications_panel.html", {
+            "notifications": items,
+        })
+
+    @app.post("/notifications/{notification_id}/read")
+    def notification_read(notification_id: int, context: CurrentContext):
+        with transaction(engine) as conn:
+            mark_notification_read(conn, context.user_id, notification_id)
+        return RedirectResponse("/notifications", status_code=303)
+
+    @app.post("/notifications/read-all")
+    def notifications_read_all(context: CurrentContext):
+        with transaction(engine) as conn:
+            mark_all_read(conn, context.user_id)
+        return RedirectResponse("/notifications", status_code=303)
+
+    @app.post("/boards/{slug}/cards/{card_id}/watch")
+    def card_watch(slug: str, card_id: int, context: CurrentContext):
+        with transaction(engine) as conn:
+            board = _board_with_access(conn, context, slug)
+            if board is None or _card_for_board(conn, board["id"], card_id) is None:
+                return RedirectResponse(f"/boards/{slug}", status_code=303)
+            ensure_card_watcher(conn, card_id, context.user_id)
+            log_audit(conn, context, "card", "watch", board_id=board["id"], object_id=card_id)
+        return RedirectResponse(f"/boards/{slug}/cards/{card_id}", status_code=303)
+
+    @app.post("/boards/{slug}/cards/{card_id}/unwatch")
+    def card_unwatch(slug: str, card_id: int, context: CurrentContext):
+        with transaction(engine) as conn:
+            board = _board_with_access(conn, context, slug)
+            if board is None or _card_for_board(conn, board["id"], card_id) is None:
+                return RedirectResponse(f"/boards/{slug}", status_code=303)
+            remove_card_watcher(conn, card_id, context.user_id)
+            log_audit(conn, context, "card", "unwatch", board_id=board["id"], object_id=card_id)
+        return RedirectResponse(f"/boards/{slug}/cards/{card_id}", status_code=303)
+
+    @app.post("/boards/{slug}/watch")
+    def board_watch(slug: str, context: CurrentContext):
+        with transaction(engine) as conn:
+            board = _board_with_access(conn, context, slug)
+            if board:
+                ensure_board_watcher(conn, board["id"], context.user_id)
+                log_audit(conn, context, "board", "watch", board_id=board["id"])
+        return RedirectResponse(f"/boards/{slug}", status_code=303)
+
+    @app.post("/boards/{slug}/unwatch")
+    def board_unwatch(slug: str, context: CurrentContext):
+        with transaction(engine) as conn:
+            board = _board_with_access(conn, context, slug)
+            if board:
+                remove_board_watcher(conn, board["id"], context.user_id)
+                log_audit(conn, context, "board", "unwatch", board_id=board["id"])
+        return RedirectResponse(f"/boards/{slug}", status_code=303)
+
     @app.get("/search", response_class=HTMLResponse)
     def search_page(request: Request, context: CurrentContext, q: str = ""):
+        q = q.strip()
+        if not q:
+            return RedirectResponse("/", status_code=303)
         with transaction(engine) as conn:
             data = global_search(conn, context.user_id, q)
             boards_sidebar = _user_boards(conn, context.user_id)
@@ -1003,51 +1507,173 @@ def create_app() -> FastAPI:
         return JSONResponse({"query": data["query"], "results": flat, "total": data["total"]})
 
     @app.get("/activity", response_class=HTMLResponse)
-    def activity_page(request: Request, context: CurrentContext):
-        from sqlalchemy import desc as _desc
+    def activity_page(request: Request, context: CurrentContext, offset: int = 0):
+        offset = max(offset, 0)
         with transaction(engine) as conn:
-            audit = _table(conn, "sys_audit_log")
-            users = _table(conn, "sys_users")
-            entries = conn.execute(
-                select(audit, users.c.name.label("actor_name"), users.c.avatar_color.label("actor_color"))
-                .outerjoin(users, audit.c.user_id == users.c.id)
-                .order_by(_desc(audit.c.occurred_at)).limit(50)
-            ).all()
-            activity = []
-            for row in entries:
-                m = row._mapping
-                activity.append({
-                    "actor_name": m.get("actor_name") or "System",
-                    "actor_color": m.get("actor_color") or "#6B7280",
-                    "operation": m["operation"],
-                    "object_type": m["object_type"],
-                    "occurred_at": m["occurred_at"],
-                })
+            board_ids = _user_board_ids(conn, context.user_id)
+            entries, has_more = fetch_activity_entries(
+                conn, board_ids=board_ids, offset=offset, limit=50,
+            )
+            ctx = _activity_context(
+                entries, has_more=has_more, offset=offset, load_more_url="/activity",
+            )
             boards_sidebar = _user_boards(conn, context.user_id)
-        return templates.TemplateResponse(request, "activity.html", {
-            "activity": activity, "context": context, "boards": boards_sidebar,
+        template = "partials/activity_entries.html" if request.headers.get("HX-Request") else "activity.html"
+        return templates.TemplateResponse(request, template, {
+            "context": context, "boards": boards_sidebar, **ctx,
+        })
+
+    @app.get("/boards/{slug}/activity", response_class=HTMLResponse)
+    def board_activity_page(request: Request, slug: str, context: CurrentContext, offset: int = 0):
+        offset = max(offset, 0)
+        with transaction(engine) as conn:
+            board = _board_with_access(conn, context, slug)
+            if board is None:
+                return templates.TemplateResponse(
+                    request, "error.html",
+                    {"message": "Board not found", "context": context},
+                    status_code=404,
+                )
+            entries, has_more = fetch_activity_entries(
+                conn, board_id=board["id"], offset=offset, limit=50,
+            )
+            ctx = _activity_context(
+                entries, has_more=has_more, offset=offset,
+                load_more_url=f"/boards/{slug}/activity",
+            )
+            boards_sidebar = _user_boards(conn, context.user_id)
+        template = "partials/activity_entries.html" if request.headers.get("HX-Request") else "activity.html"
+        return templates.TemplateResponse(request, template, {
+            "context": context, "boards": boards_sidebar,
+            "title": f"Activity: {board['name']}",
+            "subtitle": "Recent actions on this board",
+            **ctx,
+        })
+
+    @app.get("/boards/{slug}/cards/{card_id}/activity", response_class=HTMLResponse)
+    def card_activity_page(request: Request, slug: str, card_id: int, context: CurrentContext, offset: int = 0):
+        offset = max(offset, 0)
+        with transaction(engine) as conn:
+            board = _board_with_access(conn, context, slug)
+            if board is None:
+                return templates.TemplateResponse(
+                    request, "error.html",
+                    {"message": "Board not found", "context": context},
+                    status_code=404,
+                )
+            card = _card_for_board(conn, board["id"], card_id)
+            if card is None:
+                return templates.TemplateResponse(
+                    request, "error.html",
+                    {"message": "Card not found", "context": context},
+                    status_code=404,
+                )
+            entries, has_more = fetch_activity_entries(
+                conn, board_id=board["id"], card_id=card_id, offset=offset, limit=50,
+            )
+            ctx = _activity_context(
+                entries, has_more=has_more, offset=offset,
+                load_more_url=f"/boards/{slug}/cards/{card_id}/activity",
+            )
+            boards_sidebar = _user_boards(conn, context.user_id)
+        template = "partials/activity_entries.html" if request.headers.get("HX-Request") else "activity.html"
+        return templates.TemplateResponse(request, template, {
+            "context": context, "boards": boards_sidebar,
+            "title": f"Activity: {card['title']}",
+            "subtitle": f"Recent actions on {board['name']}",
+            **ctx,
         })
 
     @app.get("/stats", response_class=HTMLResponse)
     def stats_page(request: Request, context: CurrentContext):
         with transaction(engine) as conn:
-            boards_sidebar = _user_boards(conn, context.user_id)
-            cards_t = _table(conn, "cards")
-            from sqlalchemy import func as _f
-            total_cards = conn.execute(
-                select(_f.count()).select_from(cards_t).where(cards_t.c.archived == False)
-            ).scalar() or 0
-            completed = conn.execute(
-                select(_f.count()).select_from(cards_t).where(
-                    and_(cards_t.c.completed == True, cards_t.c.archived == False)
+            board_ids = _user_board_ids(conn, context.user_id)
+            chart_data = build_chart_payload(conn, board_ids=board_ids) if board_ids else {
+                "summary": {"total_cards": 0, "completed": 0, "in_progress": 0, "overdue": 0},
+                "daily_activity": {"labels": [], "values": []},
+                "action_breakdown": {"labels": [], "values": []},
+                "throughput_weekly": {"labels": [], "created": [], "completed": []},
+                "by_column": [], "by_priority": [], "by_assignee": [],
+                "avg_cycle_time_days": None,
+            }
+            board_links = [{"name": b["name"], "slug": b["slug"]} for b in _user_boards(conn, context.user_id)]
+            payload = _stats_template_context(
+                conn, context, board_ids=board_ids, chart_data=chart_data, board_links=board_links,
+            )
+        return templates.TemplateResponse(request, "stats.html", payload)
+
+    @app.get("/stats/users/{user_id}", response_class=HTMLResponse)
+    def stats_user_page(request: Request, user_id: int, context: CurrentContext):
+        with transaction(engine) as conn:
+            if not _can_view_user_stats(conn, context, user_id):
+                return templates.TemplateResponse(
+                    request, "error.html",
+                    {"message": "Access denied", "context": context},
+                    status_code=403,
                 )
-            ).scalar() or 0
-            in_progress = total_cards - completed
-        return templates.TemplateResponse(request, "stub.html", {
-            "title": "Statistics", "icon": "chart-bar",
-            "description": f"Cards in progress: {in_progress} / Completed: {completed} / Total: {total_cards}. Detailed stats coming in Phase 8.",
-            "context": context, "boards": boards_sidebar,
-        })
+            users_t = _table(conn, "sys_users")
+            user = conn.execute(select(users_t).where(users_t.c.id == user_id).limit(1)).first()
+            if user is None:
+                return templates.TemplateResponse(
+                    request, "error.html",
+                    {"message": "User not found", "context": context},
+                    status_code=404,
+                )
+            user = dict(user._mapping)
+            board_ids = _user_board_ids(conn, context.user_id)
+            chart_data = build_chart_payload(conn, board_ids=board_ids, user_id=user_id)
+            payload = _stats_template_context(
+                conn, context, board_ids=board_ids, chart_data=chart_data,
+                page_title=f"Statistics: {user['name']}",
+                page_subtitle="Personal metrics across shared boards.",
+            )
+        return templates.TemplateResponse(request, "stats.html", payload)
+
+    @app.get("/stats/boards/{slug}", response_class=HTMLResponse)
+    def stats_board_page(request: Request, slug: str, context: CurrentContext):
+        with transaction(engine) as conn:
+            board = _board_with_access(conn, context, slug)
+            if board is None:
+                return templates.TemplateResponse(
+                    request, "error.html",
+                    {"message": "Board not found", "context": context},
+                    status_code=404,
+                )
+            chart_data = build_chart_payload(conn, board_id=board["id"])
+            payload = _stats_template_context(
+                conn, context, board_ids=[board["id"]], chart_data=chart_data,
+                page_title=f"Statistics: {board['name']}",
+                page_subtitle="Board metrics and flow.",
+                show_board_progress=True,
+                show_cfd=True,
+            )
+        return templates.TemplateResponse(request, "stats.html", payload)
+
+    @app.get("/api/stats/activity-data")
+    def api_stats_activity_data(
+        context: CurrentContext,
+        scope: str = "global",
+        user_id: int | None = None,
+        board_slug: str | None = None,
+    ):
+        with transaction(engine) as conn:
+            if scope == "board":
+                if not board_slug:
+                    return JSONResponse({"error": "board_slug required"}, status_code=400)
+                board = _board_with_access(conn, context, board_slug)
+                if board is None:
+                    return JSONResponse({"error": "Board not found"}, status_code=404)
+                data = build_chart_payload(conn, board_id=board["id"])
+            elif scope == "user":
+                target_id = user_id if user_id is not None else context.user_id
+                if not _can_view_user_stats(conn, context, target_id):
+                    return JSONResponse({"error": "Access denied"}, status_code=403)
+                board_ids = _user_board_ids(conn, context.user_id)
+                data = build_chart_payload(conn, board_ids=board_ids, user_id=target_id)
+            else:
+                board_ids = _user_board_ids(conn, context.user_id)
+                data = build_chart_payload(conn, board_ids=board_ids)
+        return JSONResponse(data)
 
     @app.get("/users", response_class=HTMLResponse)
     def users_page(request: Request, context: CurrentContext):

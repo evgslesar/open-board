@@ -89,20 +89,8 @@
     {# Main content #}
     <main class="flex-1 min-w-0 flex flex-col overflow-hidden">
       {% if context %}
-      {% include "partials/topbar.html" %}
+      {% include "partials/app_header.html" %}
       {% endif %}
-
-      {# Mobile top bar #}
-      <div class="md:hidden sticky top-0 z-30 flex items-center gap-3 px-4 py-3 bg-surface-card/95 backdrop-blur border-b border-surface-border">
-        <button type="button" @click="menuOpen = true"
-                class="inline-flex items-center justify-center w-10 h-10 rounded-lg border border-surface-border bg-white text-slate-700 hover:bg-slate-50 transition-colors"
-                aria-label="Open menu">
-          <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M3.75 6.75h16.5M3.75 12h16.5m-16.5 5.25h16.5"/>
-          </svg>
-        </button>
-        <a href="/" class="text-base font-semibold text-primary-dark">Open Board</a>
-      </div>
 
       {% if full_width %}
       <div class="flex-1 min-h-0 flex flex-col w-full py-0">
@@ -113,5 +101,71 @@
       </div>
     </main>
   </div>
+  {% if context %}
+  <script>
+  function globalSearch() {
+    return {
+      query: '',
+      results: [],
+      open: false,
+      loading: false,
+      async fetchResults() {
+        const q = this.query.trim();
+        if (!q) {
+          this.results = [];
+          return;
+        }
+        this.loading = true;
+        try {
+          const resp = await fetch('/api/search?q=' + encodeURIComponent(q) + '&limit=10');
+          const data = await resp.json();
+          this.results = data.results || [];
+        } catch (e) {
+          this.results = [];
+        } finally {
+          this.loading = false;
+        }
+      },
+    };
+  }
+
+  function notificationsBell() {
+    return {
+      open: false,
+      count: 0,
+      items: [],
+      loading: false,
+      init() {
+        this.refreshCount();
+      },
+      async refreshCount() {
+        try {
+          const resp = await fetch('/api/notifications/unread');
+          const data = await resp.json();
+          this.count = data.count || 0;
+        } catch (e) {
+          this.count = 0;
+        }
+      },
+      async toggle() {
+        this.open = !this.open;
+        if (this.open) {
+          this.loading = true;
+          try {
+            const resp = await fetch('/api/notifications/unread');
+            const data = await resp.json();
+            this.count = data.count || 0;
+            this.items = data.notifications || [];
+          } catch (e) {
+            this.items = [];
+          } finally {
+            this.loading = false;
+          }
+        }
+      },
+    };
+  }
+  </script>
+  {% endif %}
 </body>
 </html>

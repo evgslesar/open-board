@@ -1,0 +1,32 @@
+{% for group in activity_groups %}
+<div class="px-4 py-2 bg-slate-50 border-b border-surface-border">
+  <span class="text-xs font-semibold text-slate-500 uppercase tracking-wide">
+    {% if group.date == today %}Today{% elif group.date == yesterday %}Yesterday{% else %}{{ group.date.strftime("%d.%m.%Y") }}{% endif %}
+  </span>
+</div>
+{% for entry in group.entries %}
+<div class="px-4 py-3 flex items-center gap-3">
+  <div class="w-8 h-8 rounded-full flex items-center justify-center text-xs font-semibold text-primary-dark shrink-0"
+       style="background-color: {{ entry.actor_color }}">
+    {{ entry.actor_name[0] if entry.actor_name else '?' }}
+  </div>
+  <div class="flex-1 min-w-0">
+    <span class="text-sm font-medium text-slate-700">{{ entry.actor_name }}</span>
+    <span class="text-sm text-slate-600">{{ entry.action_text }}</span>
+  </div>
+  <span class="text-xs text-slate-400 shrink-0">{{ entry.occurred_at.strftime("%H:%M") }}</span>
+</div>
+{% endfor %}
+{% endfor %}
+
+{% if has_more %}
+<div id="activity-load-more" class="p-4 text-center border-t border-surface-border">
+  <button type="button"
+          class="text-sm text-primary hover:text-primary-dark font-medium"
+          hx-get="{{ load_more_url }}?offset={{ next_offset }}"
+          hx-target="#activity-load-more"
+          hx-swap="outerHTML">
+    Load more
+  </button>
+</div>
+{% endif %}

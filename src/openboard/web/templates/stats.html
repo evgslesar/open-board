@@ -1,0 +1,209 @@
+{% extends "base.html" %}
+{% set active_section = 'stats' %}
+
+{% block title %}{{ page_title or "Statistics" }} — Open Board{% endblock %}
+
+{% block content %}
+<div class="space-y-6" x-data="statsPage()" x-init="init()">
+  <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+    <div>
+      <h1 class="text-2xl font-semibold text-primary-dark">{{ page_title or "Statistics" }}</h1>
+      <p class="text-sm text-slate-500 mt-1">{{ page_subtitle or "Overview for boards you can access." }}</p>
+    </div>
+    {% if board_links %}
+    <div class="flex flex-wrap gap-2">
+      {% for b in board_links %}
+      <a href="/stats/boards/{{ b.slug }}"
+         class="text-xs px-3 py-1.5 rounded-lg border border-surface-border hover:bg-slate-50 transition-colors">
+        {{ b.name }}
+      </a>
+      {% endfor %}
+    </div>
+    {% endif %}
+  </div>
+
+  <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+    <div class="bg-surface-card border border-surface-border rounded-xl p-4">
+      <p class="text-xs font-medium text-slate-400 uppercase tracking-wide">Total cards</p>
+      <p class="num text-3xl font-semibold text-primary-dark mt-2">{{ summary.total_cards }}</p>
+    </div>
+    <div class="bg-surface-card border border-surface-border rounded-xl p-4">
+      <p class="text-xs font-medium text-slate-400 uppercase tracking-wide">In progress</p>
+      <p class="num text-3xl font-semibold text-blue-600 mt-2">{{ summary.in_progress }}</p>
+    </div>
+    <div class="bg-surface-card border border-surface-border rounded-xl p-4">
+      <p class="text-xs font-medium text-slate-400 uppercase tracking-wide">Completed</p>
+      <p class="num text-3xl font-semibold text-emerald-600 mt-2">{{ summary.completed }}</p>
+    </div>
+    <div class="bg-surface-card border border-surface-border rounded-xl p-4">
+      <p class="text-xs font-medium text-slate-400 uppercase tracking-wide">Overdue</p>
+      <p class="num text-3xl font-semibold text-rose-600 mt-2">{{ summary.overdue }}</p>
+    </div>
+  </div>
+
+  {% if avg_cycle_time_days is not none %}
+  <div class="bg-surface-card border border-surface-border rounded-xl p-4">
+    <p class="text-xs font-medium text-slate-400 uppercase tracking-wide">Avg. cycle time</p>
+    <p class="num text-2xl font-semibold text-primary-dark mt-1">{{ avg_cycle_time_days }} days</p>
+  </div>
+  {% endif %}
+
+  <div class="grid gap-6 lg:grid-cols-2">
+    <section class="bg-surface-card border border-surface-border rounded-xl p-4">
+      <h2 class="font-medium text-slate-700 mb-4">Activity by day</h2>
+      <canvas id="chart-daily" height="200"></canvas>
+    </section>
+    <section class="bg-surface-card border border-surface-border rounded-xl p-4">
+      <h2 class="font-medium text-slate-700 mb-4">Top actions</h2>
+      <canvas id="chart-actions" height="200"></canvas>
+    </section>
+    <section class="bg-surface-card border border-surface-border rounded-xl p-4 lg:col-span-2">
+      <h2 class="font-medium text-slate-700 mb-4">Throughput (weekly)</h2>
+      <canvas id="chart-throughput" height="120"></canvas>
+    </section>
+    <section class="bg-surface-card border border-surface-border rounded-xl p-4">
+      <h2 class="font-medium text-slate-700 mb-4">Cards by column</h2>
+      <canvas id="chart-columns" height="200"></canvas>
+    </section>
+    <section class="bg-surface-card border border-surface-border rounded-xl p-4">
+      <h2 class="font-medium text-slate-700 mb-4">Cards by priority</h2>
+      <canvas id="chart-priority" height="200"></canvas>
+    </section>
+    {% if show_board_progress %}
+    <section class="bg-surface-card border border-surface-border rounded-xl p-4">
+      <h2 class="font-medium text-slate-700 mb-4">Board progress</h2>
+      <canvas id="chart-progress" height="200"></canvas>
+    </section>
+    {% endif %}
+    {% if show_cfd %}
+    <section class="bg-surface-card border border-surface-border rounded-xl p-4 lg:col-span-2">
+      <h2 class="font-medium text-slate-700 mb-4">Cumulative flow (14 days)</h2>
+      <canvas id="chart-cfd" height="140"></canvas>
+    </section>
+    {% endif %}
+    <section class="bg-surface-card border border-surface-border rounded-xl overflow-hidden">
+      <div class="px-4 py-3 border-b border-surface-border">
+        <h2 class="font-medium text-slate-700">Cards by assignee</h2>
+      </div>
+      <div class="divide-y divide-surface-border">
+        {% for row in by_assignee %}
+        <div class="px-4 py-3 flex items-center justify-between gap-3">
+          <span class="flex items-center gap-2 min-w-0">
+            <span class="w-6 h-6 rounded-full flex items-center justify-center text-[10px] font-semibold text-primary-dark shrink-0"
+                  style="background-color: {{ row.avatar_color }}">{{ row.name[0] }}</span>
+            <span class="text-sm text-slate-600 truncate">{{ row.name }}</span>
+          </span>
+          <span class="num text-sm font-medium text-primary-dark">{{ row.count }}</span>
+        </div>
+        {% else %}
+        <p class="px-4 py-6 text-sm text-slate-400 text-center">No assigned cards yet</p>
+        {% endfor %}
+      </div>
+    </section>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<script>
+function statsPage() {
+  return {
+    chartData: {{ chart_data | tojson }},
+    init() {
+      const d = this.chartData;
+      const colors = ['#3B82F6', '#10B981', '#F59E0B', '#EF4444', '#8B5CF6', '#06B6D4', '#EC4899', '#64748B'];
+
+      if (d.daily_activity?.labels?.length) {
+        new Chart(document.getElementById('chart-daily'), {
+          type: 'bar',
+          data: {
+            labels: d.daily_activity.labels,
+            datasets: [{ label: 'Actions', data: d.daily_activity.values, backgroundColor: '#3B82F6' }],
+          },
+          options: { plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true, ticks: { precision: 0 } } } },
+        });
+      }
+
+      if (d.action_breakdown?.labels?.length) {
+        new Chart(document.getElementById('chart-actions'), {
+          type: 'doughnut',
+          data: {
+            labels: d.action_breakdown.labels,
+            datasets: [{ data: d.action_breakdown.values, backgroundColor: colors }],
+          },
+          options: { plugins: { legend: { position: 'bottom' } } },
+        });
+      }
+
+      if (d.throughput_weekly?.labels?.length) {
+        new Chart(document.getElementById('chart-throughput'), {
+          type: 'line',
+          data: {
+            labels: d.throughput_weekly.labels,
+            datasets: [
+              { label: 'Created', data: d.throughput_weekly.created, borderColor: '#3B82F6', tension: 0.3 },
+              { label: 'Completed', data: d.throughput_weekly.completed, borderColor: '#10B981', tension: 0.3 },
+            ],
+          },
+          options: { scales: { y: { beginAtZero: true, ticks: { precision: 0 } } } },
+        });
+      }
+
+      if (d.by_column?.length) {
+        new Chart(document.getElementById('chart-columns'), {
+          type: 'bar',
+          data: {
+            labels: d.by_column.map(r => r.name),
+            datasets: [{ label: 'Cards', data: d.by_column.map(r => r.count), backgroundColor: '#1E40AF' }],
+          },
+          options: { indexAxis: 'y', plugins: { legend: { display: false } }, scales: { x: { beginAtZero: true, ticks: { precision: 0 } } } },
+        });
+      }
+
+      if (d.by_priority?.length) {
+        new Chart(document.getElementById('chart-priority'), {
+          type: 'doughnut',
+          data: {
+            labels: d.by_priority.map(r => r.name),
+            datasets: [{ data: d.by_priority.map(r => r.count), backgroundColor: colors }],
+          },
+          options: { plugins: { legend: { position: 'bottom' } } },
+        });
+      }
+
+      {% if show_board_progress %}
+      if (d.board_progress) {
+        new Chart(document.getElementById('chart-progress'), {
+          type: 'doughnut',
+          data: {
+            labels: ['Completed', 'Open'],
+            datasets: [{ data: [d.board_progress.completed, d.board_progress.open], backgroundColor: ['#10B981', '#E2E8F0'] }],
+          },
+          options: { plugins: { legend: { position: 'bottom' } } },
+        });
+      }
+      {% endif %}
+
+      {% if show_cfd %}
+      if (d.cfd?.datasets?.length) {
+        new Chart(document.getElementById('chart-cfd'), {
+          type: 'line',
+          data: {
+            labels: d.cfd.labels,
+            datasets: d.cfd.datasets.map((ds, i) => ({
+              label: ds.label,
+              data: ds.data,
+              fill: true,
+              backgroundColor: colors[i % colors.length] + '55',
+              borderColor: colors[i % colors.length],
+              tension: 0.3,
+            })),
+          },
+          options: { scales: { y: { stacked: true, beginAtZero: true, ticks: { precision: 0 } } }, plugins: { legend: { position: 'bottom' } } },
+        });
+      }
+      {% endif %}
+    },
+  };
+}
+</script>
+{% endblock %}
