@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% set active_section = 'dashboard' %}
+
+{% block content %}
+<div class="max-w-xl mx-auto">
+  <h1 class="text-2xl font-semibold text-primary-dark mb-6">
+    {% if is_new %}Create Board{% else %}Edit Board{% endif %}
+  </h1>
+
+  {% if error %}
+  <div class="bg-rose-50 border border-rose-200 text-rose-700 rounded-lg px-4 py-3 mb-4 text-sm">{{ error }}</div>
+  {% endif %}
+
+  <form method="post" action="{{ '/boards/new' if is_new else '/boards/' ~ board.slug ~ '/edit' }}"
+        class="bg-surface-card border border-surface-border rounded-xl p-6 space-y-4">
+    <div>
+      <label class="block text-sm font-medium text-slate-600 mb-1.5">Name</label>
+      <input type="text" name="name" required value="{{ board.name or '' }}"
+             class="w-full px-3 py-2 border border-surface-border rounded-lg focus:outline-none focus:border-primary"
+             placeholder="e.g. Product Development">
+    </div>
+
+    <div>
+      <label class="block text-sm font-medium text-slate-600 mb-1.5">Description</label>
+      <textarea name="description" rows="3"
+                class="w-full px-3 py-2 border border-surface-border rounded-lg focus:outline-none focus:border-primary resize-none"
+                placeholder="What is this board about?">{{ board.description or '' }}</textarea>
+    </div>
+
+    <div>
+      <label class="block text-sm font-medium text-slate-600 mb-1.5">Background color (optional)</label>
+      <div class="flex items-center gap-3">
+        <input type="color" name="background_color" value="{{ board.background_color or '#1E3A8A' }}"
+               class="w-10 h-10 rounded cursor-pointer">
+        <span class="text-sm text-slate-400">Choose a background color for the board header</span>
+      </div>
+    </div>
+
+    <div class="flex items-center gap-3 pt-2">
+      <button type="submit"
+              class="px-5 py-2 bg-primary text-white font-medium rounded-lg hover:bg-primary-dark transition-colors">
+        {% if is_new %}Create{% else %}Save{% endif %}
+      </button>
+      <a href="{{ '/' if is_new else '/boards/' ~ board.slug }}"
+         class="px-5 py-2 text-slate-500 hover:text-slate-700">Cancel</a>
+    </div>
+  </form>
+</div>
+{% endblock %}

@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% set active_section = 'users' %}
+
+{% block content %}
+<div class="space-y-6">
+  <div>
+    <h1 class="text-2xl font-semibold text-primary-dark">Users</h1>
+    <p class="text-sm text-slate-500 mt-1">Manage team members</p>
+  </div>
+
+  <div class="bg-surface-card border border-surface-border rounded-xl overflow-hidden">
+    <table class="w-full text-sm">
+      <thead class="bg-slate-50 border-b border-surface-border">
+        <tr>
+          <th class="px-4 py-3 text-left font-medium text-slate-500">Name</th>
+          <th class="px-4 py-3 text-left font-medium text-slate-500">Email</th>
+          <th class="px-4 py-3 text-left font-medium text-slate-500">Role</th>
+          <th class="px-4 py-3 text-left font-medium text-slate-500">Status</th>
+        </tr>
+      </thead>
+      <tbody class="divide-y divide-surface-border">
+        {% for user in all_users %}
+        <tr>
+          <td class="px-4 py-3">
+            <div class="flex items-center gap-2">
+              <div class="w-7 h-7 rounded-full flex items-center justify-center text-xs font-semibold text-primary-dark shrink-0"
+                   style="background-color: {{ user.avatar_color }}">
+                {{ user.name[0] }}
+              </div>
+              <span class="text-slate-700">{{ user.name }}</span>
+            </div>
+          </td>
+          <td class="px-4 py-3 text-slate-500">{{ user.email }}</td>
+          <td class="px-4 py-3">
+            <span class="px-2 py-0.5 rounded-full text-xs font-medium {{ 'bg-primary/10 text-primary' if user.role == 'admin' else 'bg-slate-100 text-slate-600' }}">{{ user.role }}</span>
+          </td>
+          <td class="px-4 py-3">
+            {% if user.is_active %}
+            <span class="text-emerald-600 text-xs flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-emerald-500"></span>Active</span>
+            {% else %}
+            <span class="text-slate-400 text-xs flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-slate-300"></span>Disabled</span>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}

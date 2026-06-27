@@ -1,0 +1,1107 @@
+from __future__ import annotations
+
+from datetime import date, timedelta
+from calendar import monthrange
+from typing import Annotated
+
+from fastapi import Depends, FastAPI, Request
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.templating import Jinja2Templates
+from markupsafe import Markup
+from sqlalchemy import and_, desc, func, select
+from starlette.middleware.sessions import SessionMiddleware
+
+from openboard.bootstrap import init_engine
+from openboard.config import get_settings
+from openboard.core.context import RequestContext
+from openboard.core.naming import unique_slug
+from openboard.core.security import (
+    AuthenticationError,
+    PermissionDenied,
+    authenticate,
+    load_user_context,
+)
+from openboard.core.search import global_search
+from openboard.db import transaction
+
+import json
+
+templates = Jinja2Templates(directory="src/openboard/web/templates")
+templates.env.filters["tojson"] = lambda value: Markup(
+    json.dumps(value, ensure_ascii=False)
+)
+
+
+def _table(connection, name: str):
+    return connection.engine._openboard_metadata.tables[name]
+
+
+async def current_context(request: Request) -> RequestContext:
+    user_id = request.session.get("user_id")
+    if user_id is None:
+        raise AuthenticationError("Not authenticated")
+    engine = request.app.state.engine
+    with transaction(engine) as conn:
+        return load_user_context(conn, int(user_id))
+
+
+CurrentContext = Annotated[RequestContext, Depends(current_context)]
+
+
+def safe_redirect_path(next_path: str | None) -> str:
+    if not next_path or not next_path.startswith("/") or next_path.startswith("//"):
+        return "/"
+    return next_path
+
+
+def _user_boards(conn, user_id: int, include_archived: bool = False) -> list[dict]:
+    boards = _table(conn, "sys_boards")
+    members = _table(conn, "sys_board_members")
+    columns = _table(conn, "columns")
+    cards = _table(conn, "cards")
+
+    board_ids_q = select(members.c.board_id).where(members.c.user_id == user_id)
+    board_ids = [r._mapping["board_id"] for r in conn.execute(board_ids_q).all()]
+    if not board_ids:
+        return []
+
+    q = select(boards).where(boards.c.id.in_(board_ids))
+    if not include_archived:
+        q = q.where(boards.c.archived == False)
+    q = q.order_by(boards.c.position, boards.c.name)
+    rows = conn.execute(q).all()
+
+    result = []
+    for row in rows:
+        m = dict(row._mapping)
+        col_count = conn.execute(
+            select(func.count()).select_from(columns).where(
+                and_(columns.c.board_id == m["id"], columns.c.archived == False)
+            )
+        ).scalar() or 0
+        card_count = conn.execute(
+            select(func.count()).select_from(cards).where(
+                and_(cards.c.board_id == m["id"], cards.c.archived == False)
+            )
+        ).scalar() or 0
+        m["column_count"] = col_count
+        m["card_count"] = card_count
+        result.append(m)
+    return result
+
+
+def _dashboard_stats(conn, user_id: int) -> dict:
+    cards = _table(conn, "cards")
+    today = date.today()
+    week_ago = today - timedelta(days=7)
+
+    my_cards = conn.execute(
+        select(func.count()).select_from(cards).where(
+            and_(cards.c.assigned_to == user_id, cards.c.completed == False, cards.c.archived == False)
+        )
+    ).scalar() or 0
+
+    overdue = conn.execute(
+        select(func.count()).select_from(cards).where(
+            and_(
+                cards.c.assigned_to == user_id, cards.c.completed == False,
+                cards.c.archived == False, cards.c.due_date < today, cards.c.due_date.isnot(None),
+            )
+        )
+    ).scalar() or 0
+
+    completed_week = conn.execute(
+        select(func.count()).select_from(cards).where(
+            and_(
+                cards.c.completed_by == user_id, cards.c.completed == True,
+                cards.c.completed_at >= week_ago,
+            )
+        )
+    ).scalar() or 0
+
+    return {"my_cards": my_cards, "overdue": overdue, "completed_week": completed_week}
+
+
+def _get_board_id(conn, slug: str) -> int:
+    boards_t = _table(conn, "sys_boards")
+    row = conn.execute(select(boards_t.c.id).where(boards_t.c.slug == slug).limit(1)).first()
+    return row._mapping["id"] if row else 0
+
+
+def _board_members(conn, board_id: int) -> list[dict]:
+    members_t = _table(conn, "sys_board_members")
+    users_t = _table(conn, "sys_users")
+    rows = conn.execute(
+        select(users_t.c.id, users_t.c.name, users_t.c.avatar_color)
+        .select_from(members_t.join(users_t, members_t.c.user_id == users_t.c.id))
+        .where(members_t.c.board_id == board_id)
+        .order_by(users_t.c.name)
+    ).all()
+    return [dict(r._mapping) for r in rows]
+
+
+def _enrich_board_cards(conn, board_id: int) -> tuple[list[dict], list[dict], list[dict]]:
+    """Load columns with enriched cards and board labels for a kanban board."""
+    columns_t = _table(conn, "columns")
+    cards_t = _table(conn, "cards")
+    labels_t = _table(conn, "labels")
+    users_t = _table(conn, "sys_users")
+
+    cols = conn.execute(
+        select(columns_t).where(and_(columns_t.c.board_id == board_id, columns_t.c.archived == False))
+        .order_by(columns_t.c.position)
+    ).all()
+    all_cards = conn.execute(
+        select(cards_t).where(and_(cards_t.c.board_id == board_id, cards_t.c.archived == False))
+        .order_by(cards_t.c.position)
+    ).all()
+    board_labels = conn.execute(
+        select(labels_t).where(labels_t.c.board_id == board_id).order_by(labels_t.c.position)
+    ).all()
+
+    cards_by_col: dict[int, list[dict]] = {}
+    card_ids: list[int] = []
+    for card in all_cards:
+        card_ids.append(card._mapping["id"])
+        cards_by_col.setdefault(card._mapping["column_id"], []).append(dict(card._mapping))
+
+    card_labels_t = _table(conn, "card_labels")
+    cl_map: dict[int, list[dict]] = {}
+    label_ids_map: dict[int, list[int]] = {}
+    if card_ids:
+        for cl in conn.execute(
+            select(
+                card_labels_t.c.card_id,
+                card_labels_t.c.label_id,
+                labels_t.c.name.label("label_name"),
+                labels_t.c.color.label("label_color"),
+            )
+            .select_from(card_labels_t.join(labels_t))
+            .where(card_labels_t.c.card_id.in_(card_ids))
+        ).all():
+            m = cl._mapping
+            cl_map.setdefault(m["card_id"], []).append({"name": m["label_name"], "color": m["label_color"], "id": m["label_id"]})
+            label_ids_map.setdefault(m["card_id"], []).append(m["label_id"])
+
+    assignee_ids = set()
+    for col_cards in cards_by_col.values():
+        for c in col_cards:
+            if c.get("assigned_to"):
+                assignee_ids.add(c["assigned_to"])
+    assignees = {}
+    if assignee_ids:
+        for u in conn.execute(
+            select(users_t.c.id, users_t.c.name, users_t.c.avatar_color).where(users_t.c.id.in_(assignee_ids))
+        ).all():
+            m = u._mapping
+            assignees[m["id"]] = {"name": m["name"], "color": m["avatar_color"]}
+
+    cl_t2 = _table(conn, "checklists")
+    cl_items_t2 = _table(conn, "checklist_items")
+    card_cl_counts = {}
+    if card_ids:
+        for r in conn.execute(
+            select(
+                cl_t2.c.card_id,
+                func.count(cl_items_t2.c.id).label("total"),
+                func.sum(cl_items_t2.c.checked).label("done"),
+            )
+            .select_from(cl_t2.outerjoin(cl_items_t2, cl_t2.c.id == cl_items_t2.c.checklist_id))
+            .where(cl_t2.c.card_id.in_(card_ids))
+            .group_by(cl_t2.c.card_id)
+        ).all():
+            card_cl_counts[r._mapping["card_id"]] = {
+                "total": r._mapping["total"] or 0,
+                "done": r._mapping["done"] or 0,
+            }
+
+    votes_t2 = _table(conn, "card_votes")
+    card_vote_counts = {}
+    if card_ids:
+        for r in conn.execute(
+            select(votes_t2.c.card_id, func.count().label("cnt"))
+            .where(votes_t2.c.card_id.in_(card_ids))
+            .group_by(votes_t2.c.card_id)
+        ).all():
+            card_vote_counts[r._mapping["card_id"]] = r._mapping["cnt"]
+
+    att_t2 = _table(conn, "attachments")
+    card_att_counts = {}
+    if card_ids:
+        for r in conn.execute(
+            select(att_t2.c.card_id, func.count().label("cnt"))
+            .where(att_t2.c.card_id.in_(card_ids))
+            .group_by(att_t2.c.card_id)
+        ).all():
+            card_att_counts[r._mapping["card_id"]] = r._mapping["cnt"]
+
+    for col_cards in cards_by_col.values():
+        for c in col_cards:
+            c["labels"] = cl_map.get(c["id"], [])
+            c["label_ids"] = label_ids_map.get(c["id"], [])
+            c["assignee"] = assignees.get(c.get("assigned_to"))
+            c["checklist"] = card_cl_counts.get(c["id"])
+            c["votes"] = card_vote_counts.get(c["id"], 0)
+            c["attachment_count"] = card_att_counts.get(c["id"], 0)
+
+    cols_data = []
+    for col in cols:
+        cd = dict(col._mapping)
+        cd["cards"] = cards_by_col.get(cd["id"], [])
+        cols_data.append(cd)
+
+    return cols_data, [dict(l._mapping) for l in board_labels], card_ids
+
+
+def _parse_month(month_str: str | None) -> tuple[int, int]:
+    today = date.today()
+    if not month_str:
+        return today.year, today.month
+    try:
+        parts = month_str.split("-")
+        return int(parts[0]), int(parts[1])
+    except (ValueError, IndexError):
+        return today.year, today.month
+
+
+def _month_nav(year: int, month: int) -> tuple[str, str, str]:
+    first = date(year, month, 1)
+    prev = first - timedelta(days=1)
+    if month == 12:
+        nxt = date(year + 1, 1, 1)
+    else:
+        nxt = date(year, month + 1, 1)
+    return (
+        prev.strftime("%Y-%m"),
+        nxt.strftime("%Y-%m"),
+        first.strftime("%B %Y"),
+    )
+
+
+def _build_calendar_weeks(year: int, month: int, cards_by_date: dict[date, list], today: date) -> list:
+    first = date(year, month, 1)
+    last_day = monthrange(year, month)[1]
+    last = date(year, month, last_day)
+    start = first - timedelta(days=first.weekday())
+    end = last + timedelta(days=6 - last.weekday())
+
+    weeks = []
+    current = start
+    while current <= end:
+        week = []
+        for _ in range(7):
+            week.append({
+                "date": current,
+                "in_month": current.month == month,
+                "is_today": current == today,
+                "cards": cards_by_date.get(current, []),
+            })
+            current += timedelta(days=1)
+        weeks.append(week)
+    return weeks
+
+
+def _board_with_access(conn, context: RequestContext, slug: str) -> dict | None:
+    from openboard.core.security import require_board_access
+
+    boards_t = _table(conn, "sys_boards")
+    row = conn.execute(select(boards_t).where(boards_t.c.slug == slug).limit(1)).first()
+    if row is None:
+        return None
+    board = dict(row._mapping)
+    require_board_access(conn, context, board["id"])
+    return board
+
+
+def create_app() -> FastAPI:
+    settings = get_settings()
+    engine, metadata = init_engine()
+    app = FastAPI(title="Open Board")
+    app.add_middleware(SessionMiddleware, secret_key=settings.secret_key, same_site="lax")
+    app.state.engine = engine
+    app.state.metadata = metadata
+
+    @app.exception_handler(AuthenticationError)
+    async def on_auth_error(request: Request, _exc: AuthenticationError):
+        next_path = request.url.path
+        if request.url.query:
+            next_path = f"{next_path}?{request.url.query}"
+        return RedirectResponse(f"/login?next={next_path}", status_code=303)
+
+    @app.exception_handler(PermissionDenied)
+    async def on_permission_denied(request: Request, exc: PermissionDenied):
+        return templates.TemplateResponse(request, "error.html", {"message": str(exc), "context": None}, status_code=403)
+
+    # --- Auth ---
+
+    @app.get("/login", response_class=HTMLResponse)
+    def login_form(request: Request, next: str = "/"):
+        return templates.TemplateResponse(request, "login.html", {"next": next, "error": None})
+
+    @app.post("/login")
+    async def login(request: Request, next: str = "/"):
+        form = dict(await request.form())
+        email = form.get("email", "").strip()
+        password = form.get("password", "")
+        try:
+            with transaction(engine) as conn:
+                user = authenticate(conn, email, password)
+        except AuthenticationError:
+            return templates.TemplateResponse(request, "login.html", {"next": next, "error": "Invalid email or password"}, status_code=401)
+        request.session["user_id"] = user["id"]
+        return RedirectResponse(safe_redirect_path(next), status_code=303)
+
+    @app.post("/logout")
+    def logout(request: Request):
+        request.session.clear()
+        return RedirectResponse("/login", status_code=303)
+
+    # --- Dashboard ---
+
+    @app.get("/", response_class=HTMLResponse)
+    def dashboard(request: Request, context: CurrentContext):
+        with transaction(engine) as conn:
+            boards = _user_boards(conn, context.user_id)
+            stats = _dashboard_stats(conn, context.user_id)
+            audit = _table(conn, "sys_audit_log")
+            users = _table(conn, "sys_users")
+            recent = conn.execute(
+                select(audit, users.c.name.label("actor_name"), users.c.avatar_color.label("actor_color"))
+                .outerjoin(users, audit.c.user_id == users.c.id)
+                .order_by(desc(audit.c.occurred_at)).limit(10)
+            ).all()
+            recent_activity = []
+            for row in recent:
+                m = row._mapping
+                recent_activity.append({
+                    "actor_name": m.get("actor_name") or "System",
+                    "actor_color": m.get("actor_color") or "#6B7280",
+                    "action_text": f"{m['operation']} {m['object_type']}",
+                    "time_ago": m["occurred_at"].strftime("%d.%m %H:%M"),
+                })
+        return templates.TemplateResponse(request, "dashboard.html", {
+            "boards": boards, "stats": stats, "recent_activity": recent_activity, "context": context,
+        })
+
+    # --- Board CRUD ---
+
+    @app.get("/boards/new", response_class=HTMLResponse)
+    def board_new_form(request: Request, context: CurrentContext):
+        return templates.TemplateResponse(request, "board_form.html", {"board": {}, "is_new": True, "context": context})
+
+    @app.post("/boards/new")
+    async def board_create(request: Request, context: CurrentContext):
+        form = dict(await request.form())
+        name = form.get("name", "").strip()
+        if not name:
+            return templates.TemplateResponse(request, "board_form.html", {"board": {"name": name, "description": form.get("description", "")}, "is_new": True, "error": "Name required", "context": context}, status_code=400)
+        description = form.get("description", "").strip()
+        bg_color = form.get("background_color", "").strip() or None
+        with transaction(engine) as conn:
+            slug = unique_slug(conn, name)
+            boards_t = _table(conn, "sys_boards")
+            members_t = _table(conn, "sys_board_members")
+            result = conn.execute(boards_t.insert().values(name=name, slug=slug, description=description or None, position=0, background_color=bg_color, created_by=context.user_id))
+            board_id = result.inserted_primary_key[0]
+            conn.execute(members_t.insert().values(board_id=board_id, user_id=context.user_id, role="owner"))
+        return RedirectResponse(f"/boards/{slug}", status_code=303)
+
+    @app.get("/boards/{slug}/edit", response_class=HTMLResponse)
+    def board_edit_form(request: Request, slug: str, context: CurrentContext):
+        with transaction(engine) as conn:
+            boards_t = _table(conn, "sys_boards")
+            board = conn.execute(select(boards_t).where(boards_t.c.slug == slug).limit(1)).first()
+            if board is None:
+                return templates.TemplateResponse(request, "error.html", {"message": "Board not found", "context": context}, status_code=404)
+            board = dict(board._mapping)
+        return templates.TemplateResponse(request, "board_form.html", {"board": board, "is_new": False, "context": context})
+
+    @app.post("/boards/{slug}/edit")
+    async def board_update(request: Request, slug: str, context: CurrentContext):
+        form = dict(await request.form())
+        name = form.get("name", "").strip()
+        description = form.get("description", "").strip()
+        bg_color = form.get("background_color", "").strip() or None
+        with transaction(engine) as conn:
+            boards_t = _table(conn, "sys_boards")
+            row = conn.execute(select(boards_t).where(boards_t.c.slug == slug).limit(1)).first()
+            if row is None:
+                return templates.TemplateResponse(request, "error.html", {"message": "Board not found", "context": context}, status_code=404)
+            conn.execute(boards_t.update().where(boards_t.c.id == row._mapping["id"]).values(name=name, description=description or None, background_color=bg_color))
+        return RedirectResponse(f"/boards/{slug}", status_code=303)
+
+    @app.post("/boards/{slug}/archive")
+    def board_archive(slug: str, context: CurrentContext):
+        from datetime import datetime
+        with transaction(engine) as conn:
+            boards_t = _table(conn, "sys_boards")
+            row = conn.execute(select(boards_t).where(boards_t.c.slug == slug).limit(1)).first()
+            if row is not None:
+                conn.execute(boards_t.update().where(boards_t.c.id == row._mapping["id"]).values(archived=True, archived_at=datetime.now()))
+        return RedirectResponse("/", status_code=303)
+
+    @app.post("/boards/{slug}/delete")
+    def board_delete(slug: str, context: CurrentContext):
+        with transaction(engine) as conn:
+            boards_t = _table(conn, "sys_boards")
+            members_t = _table(conn, "sys_board_members")
+            columns_t = _table(conn, "columns")
+            cards_t = _table(conn, "cards")
+            row = conn.execute(select(boards_t).where(boards_t.c.slug == slug).limit(1)).first()
+            if row is None:
+                return RedirectResponse("/", status_code=303)
+            bid = row._mapping["id"]
+            conn.execute(cards_t.delete().where(cards_t.c.board_id == bid))
+            conn.execute(columns_t.delete().where(columns_t.c.board_id == bid))
+            conn.execute(members_t.delete().where(members_t.c.board_id == bid))
+            conn.execute(boards_t.delete().where(boards_t.c.id == bid))
+        return RedirectResponse("/", status_code=303)
+
+    # --- Board View (Kanban) ---
+
+    @app.get("/boards/{slug}", response_class=HTMLResponse)
+    def board_view(request: Request, slug: str, context: CurrentContext):
+        with transaction(engine) as conn:
+            boards_t = _table(conn, "sys_boards")
+            board = conn.execute(select(boards_t).where(boards_t.c.slug == slug).limit(1)).first()
+            if board is None:
+                return templates.TemplateResponse(request, "error.html", {"message": "Board not found", "context": context}, status_code=404)
+            board = dict(board._mapping)
+
+            from openboard.core.security import require_board_access
+            require_board_access(conn, context, board["id"])
+
+            cols_data, board_labels, _ = _enrich_board_cards(conn, board["id"])
+            board_members = _board_members(conn, board["id"])
+            boards_sidebar = _user_boards(conn, context.user_id)
+
+        return templates.TemplateResponse(request, "board_view.html", {
+            "board": board, "columns": cols_data,
+            "labels": board_labels, "board_members": board_members,
+            "boards": boards_sidebar, "active_board": board["id"], "context": context, "today": date.today(),
+        })
+
+    @app.get("/boards/{slug}/calendar", response_class=HTMLResponse)
+    def board_calendar(request: Request, slug: str, context: CurrentContext, month: str | None = None):
+        with transaction(engine) as conn:
+            board = _board_with_access(conn, context, slug)
+            if board is None:
+                return templates.TemplateResponse(request, "error.html", {"message": "Board not found", "context": context}, status_code=404)
+
+            year, mon = _parse_month(month)
+            today = date.today()
+            cards_t = _table(conn, "cards")
+            all_cards = conn.execute(
+                select(cards_t).where(
+                    and_(cards_t.c.board_id == board["id"], cards_t.c.archived == False)
+                ).order_by(cards_t.c.title)
+            ).all()
+
+            cards_by_date: dict[date, list] = {}
+            no_due_cards = []
+            for row in all_cards:
+                card = dict(row._mapping)
+                if card.get("due_date"):
+                    cards_by_date.setdefault(card["due_date"], []).append(card)
+                else:
+                    no_due_cards.append(card)
+
+            weeks = _build_calendar_weeks(year, mon, cards_by_date, today)
+            prev_month, next_month, month_label = _month_nav(year, mon)
+            boards_sidebar = _user_boards(conn, context.user_id)
+
+        return templates.TemplateResponse(request, "board_calendar.html", {
+            "board": board, "weeks": weeks, "no_due_cards": no_due_cards,
+            "prev_month": prev_month, "next_month": next_month, "month_label": month_label,
+            "boards": boards_sidebar, "active_board": board["id"], "context": context,
+        })
+
+    @app.post("/boards/{slug}/cards/{card_id}/calendar-due")
+    async def card_calendar_due(request: Request, slug: str, card_id: int, context: CurrentContext):
+        from datetime import datetime as _dt
+        data = json.loads(await request.body())
+        due_str = data.get("due_date")
+        due_val = None
+        if due_str:
+            try:
+                due_val = _dt.strptime(due_str, "%Y-%m-%d").date()
+            except ValueError:
+                due_val = None
+        with transaction(engine) as conn:
+            cards_t = _table(conn, "cards")
+            conn.execute(cards_t.update().where(cards_t.c.id == card_id).values(due_date=due_val))
+        return JSONResponse({"ok": True})
+
+    # --- Columns ---
+
+    @app.post("/boards/{slug}/columns")
+    async def column_create(request: Request, slug: str, context: CurrentContext):
+        form = dict(await request.form())
+        name = form.get("name", "").strip()
+        color = form.get("color", "#6B7280")
+        wip_raw = form.get("wip_limit", "").strip()
+        wip = int(wip_raw) if wip_raw.isdigit() else None
+        if not name:
+            return RedirectResponse(f"/boards/{slug}", status_code=303)
+        with transaction(engine) as conn:
+            bid = _get_board_id(conn, slug)
+            columns_t = _table(conn, "columns")
+            max_pos = conn.execute(select(func.max(columns_t.c.position)).where(columns_t.c.board_id == bid)).scalar() or 0
+            conn.execute(columns_t.insert().values(board_id=bid, name=name, position=max_pos + 1, color=color, wip_limit=wip))
+        return RedirectResponse(f"/boards/{slug}", status_code=303)
+
+    @app.post("/boards/{slug}/columns/{col_id}/edit")
+    async def column_edit(request: Request, slug: str, col_id: int, context: CurrentContext):
+        form = dict(await request.form())
+        name = form.get("name", "").strip()
+        color = form.get("color", "#6B7280")
+        wip_raw = form.get("wip_limit", "").strip()
+        wip = int(wip_raw) if wip_raw.isdigit() else None
+        with transaction(engine) as conn:
+            columns_t = _table(conn, "columns")
+            conn.execute(columns_t.update().where(columns_t.c.id == col_id).values(name=name, color=color, wip_limit=wip))
+        return RedirectResponse(f"/boards/{slug}", status_code=303)
+
+    @app.post("/boards/{slug}/columns/{col_id}/delete")
+    def column_delete(slug: str, col_id: int, context: CurrentContext):
+        with transaction(engine) as conn:
+            cards_t = _table(conn, "cards")
+            columns_t = _table(conn, "columns")
+            conn.execute(cards_t.delete().where(cards_t.c.column_id == col_id))
+            conn.execute(columns_t.delete().where(columns_t.c.id == col_id))
+        return RedirectResponse(f"/boards/{slug}", status_code=303)
+
+    @app.post("/boards/{slug}/columns/reorder")
+    async def column_reorder(request: Request, slug: str, context: CurrentContext):
+        data = json.loads(await request.body())
+        order = data.get("order", [])
+        with transaction(engine) as conn:
+            columns_t = _table(conn, "columns")
+            for i, col_id in enumerate(order):
+                conn.execute(columns_t.update().where(columns_t.c.id == int(col_id)).values(position=i))
+        return JSONResponse({"ok": True})
+
+    # --- Cards ---
+
+    @app.post("/boards/{slug}/columns/{col_id}/cards")
+    async def card_create(request: Request, slug: str, col_id: int, context: CurrentContext):
+        form = dict(await request.form())
+        title = form.get("title", "").strip()
+        if not title:
+            return RedirectResponse(f"/boards/{slug}", status_code=303)
+        with transaction(engine) as conn:
+            bid = _get_board_id(conn, slug)
+            if not bid:
+                return RedirectResponse("/", status_code=303)
+            cards_t = _table(conn, "cards")
+            max_pos = conn.execute(select(func.max(cards_t.c.position)).where(cards_t.c.column_id == col_id)).scalar() or 0
+            conn.execute(cards_t.insert().values(board_id=bid, column_id=col_id, title=title, position=max_pos + 1, created_by=context.user_id))
+        return RedirectResponse(f"/boards/{slug}", status_code=303)
+
+    @app.get("/boards/{slug}/cards/{card_id}", response_class=HTMLResponse)
+    def card_modal(request: Request, slug: str, card_id: int, context: CurrentContext):
+        with transaction(engine) as conn:
+            board = _board_with_access(conn, context, slug)
+            if board is None:
+                return templates.TemplateResponse(request, "error.html", {"message": "Board not found", "context": context}, status_code=404)
+
+            cards_t = _table(conn, "cards")
+            card = conn.execute(select(cards_t).where(cards_t.c.id == card_id).limit(1)).first()
+            if card is None:
+                return templates.TemplateResponse(request, "error.html", {"message": "Card not found", "context": context}, status_code=404)
+            card = dict(card._mapping)
+            if card["board_id"] != board["id"]:
+                return templates.TemplateResponse(request, "error.html", {"message": "Card not found", "context": context}, status_code=404)
+
+            labels_t = _table(conn, "labels")
+            card_labels_t = _table(conn, "card_labels")
+            all_labels = conn.execute(select(labels_t).where(labels_t.c.board_id == card["board_id"]).order_by(labels_t.c.position)).all()
+            card_label_ids = {r._mapping["label_id"] for r in conn.execute(select(card_labels_t.c.label_id).where(card_labels_t.c.card_id == card_id)).all()}
+
+            comments_t = _table(conn, "comments")
+            users_t = _table(conn, "sys_users")
+            comments = conn.execute(select(comments_t, users_t.c.name.label("author_name"), users_t.c.avatar_color.label("author_color")).outerjoin(users_t, comments_t.c.user_id == users_t.c.id).where(comments_t.c.card_id == card_id).order_by(comments_t.c.created_at)).all()
+
+            attachments_t = _table(conn, "attachments")
+            attachments = conn.execute(select(attachments_t).where(attachments_t.c.card_id == card_id).order_by(attachments_t.c.created_at)).all()
+
+            checklists_t = _table(conn, "checklists")
+            checklist_items_t = _table(conn, "checklist_items")
+            checklists = conn.execute(select(checklists_t).where(checklists_t.c.card_id == card_id).order_by(checklists_t.c.position)).all()
+            checklist_data = []
+            for cl in checklists:
+                cl_m = dict(cl._mapping)
+                items = conn.execute(select(checklist_items_t).where(checklist_items_t.c.checklist_id == cl_m["id"]).order_by(checklist_items_t.c.position)).all()
+                cl_m["item_list"] = [dict(i._mapping) for i in items]
+                checked = sum(1 for i in cl_m["item_list"] if i["checked"])
+                cl_m["progress"] = f"{checked}/{len(cl_m['item_list'])}"
+                checklist_data.append(cl_m)
+
+            members_t = _table(conn, "sys_board_members")
+            board_members = conn.execute(select(users_t.c.id, users_t.c.name, users_t.c.avatar_color).select_from(members_t.join(users_t, members_t.c.user_id == users_t.c.id)).where(members_t.c.board_id == card["board_id"])).all()
+
+            columns_t = _table(conn, "columns")
+            col = conn.execute(select(columns_t.c.name).where(columns_t.c.id == card["column_id"]).limit(1)).first()
+            card["column_name"] = col._mapping["name"] if col else ""
+
+            # Voting
+            votes_t = _table(conn, "card_votes")
+            vote_count = conn.execute(select(func.count()).select_from(votes_t).where(votes_t.c.card_id == card_id)).scalar() or 0
+            has_voted = conn.execute(select(votes_t.c.id).where(and_(votes_t.c.card_id == card_id, votes_t.c.user_id == context.user_id)).limit(1)).first() is not None
+
+            # Board voting setting
+            boards_t2 = _table(conn, "sys_boards")
+            board_row = conn.execute(select(boards_t2.c.voting_enabled).where(boards_t2.c.id == card["board_id"]).limit(1)).first()
+            voting_enabled = board_row._mapping["voting_enabled"] if board_row else True
+
+            # Cover attachment
+            cover_attachment = None
+            if card.get("cover_attachment_id"):
+                cover_row = conn.execute(select(attachments_t).where(attachments_t.c.id == card["cover_attachment_id"]).limit(1)).first()
+                if cover_row:
+                    cover_attachment = dict(cover_row._mapping)
+
+            boards_sidebar = _user_boards(conn, context.user_id)
+
+        return templates.TemplateResponse(request, "card_modal.html", {
+            "card": card, "all_labels": [dict(l._mapping) for l in all_labels],
+            "card_label_ids": card_label_ids, "comments": [dict(c._mapping) for c in comments],
+            "attachments": [dict(a._mapping) for a in attachments],
+            "checklists": checklist_data, "board_members": [dict(m._mapping) for m in board_members],
+            "vote_count": vote_count, "has_voted": has_voted,
+            "voting_enabled": voting_enabled, "cover_attachment": cover_attachment,
+            "slug": slug, "context": context, "boards": boards_sidebar,
+        })
+
+    @app.post("/boards/{slug}/cards/{card_id}/edit")
+    async def card_edit(request: Request, slug: str, card_id: int, context: CurrentContext):
+        form = dict(await request.form())
+        title = form.get("title", "").strip()
+        description = form.get("description", "").strip()
+        with transaction(engine) as conn:
+            cards_t = _table(conn, "cards")
+            values = {}
+            if title:
+                values["title"] = title
+            values["description"] = description or None
+            conn.execute(cards_t.update().where(cards_t.c.id == card_id).values(**values))
+        return RedirectResponse(f"/boards/{slug}/cards/{card_id}", status_code=303)
+
+    @app.post("/boards/{slug}/cards/{card_id}/move")
+    async def card_move(request: Request, slug: str, card_id: int, context: CurrentContext):
+        data = json.loads(await request.body())
+        new_col = int(data.get("column_id"))
+        new_pos = int(data.get("position", 0))
+        with transaction(engine) as conn:
+            cards_t = _table(conn, "cards")
+            conn.execute(cards_t.update().where(cards_t.c.id == card_id).values(column_id=new_col, position=new_pos))
+        return JSONResponse({"ok": True})
+    @app.post("/boards/{slug}/cards/{card_id}/assign")
+    async def card_assign(request: Request, slug: str, card_id: int, context: CurrentContext):
+        form = dict(await request.form())
+        assignee = form.get("assigned_to")
+        with transaction(engine) as conn:
+            cards_t = _table(conn, "cards")
+            conn.execute(cards_t.update().where(cards_t.c.id == card_id).values(assigned_to=int(assignee) if assignee else None))
+        return RedirectResponse(f"/boards/{slug}/cards/{card_id}", status_code=303)
+
+    @app.post("/boards/{slug}/cards/{card_id}/priority")
+    async def card_priority(request: Request, slug: str, card_id: int, context: CurrentContext):
+        form = dict(await request.form())
+        priority = int(form.get("priority", 0))
+        with transaction(engine) as conn:
+            cards_t = _table(conn, "cards")
+            conn.execute(cards_t.update().where(cards_t.c.id == card_id).values(priority=priority))
+        return RedirectResponse(f"/boards/{slug}/cards/{card_id}", status_code=303)
+
+    @app.post("/boards/{slug}/cards/{card_id}/due")
+    async def card_due_date(request: Request, slug: str, card_id: int, context: CurrentContext):
+        from datetime import datetime as _dt
+        form = dict(await request.form())
+        due_str = form.get("due_date", "").strip()
+        due_val = None
+        if due_str:
+            try:
+                due_val = _dt.strptime(due_str, "%Y-%m-%d").date()
+            except ValueError:
+                due_val = None
+        with transaction(engine) as conn:
+            cards_t = _table(conn, "cards")
+            conn.execute(cards_t.update().where(cards_t.c.id == card_id).values(due_date=due_val))
+        return RedirectResponse(f"/boards/{slug}/cards/{card_id}", status_code=303)
+
+    @app.post("/boards/{slug}/cards/{card_id}/complete")
+    def card_complete(slug: str, card_id: int, context: CurrentContext):
+        from openboard.core.schema import utcnow
+        with transaction(engine) as conn:
+            cards_t = _table(conn, "cards")
+            card = conn.execute(select(cards_t).where(cards_t.c.id == card_id).limit(1)).first()
+            if card is None:
+                return RedirectResponse(f"/boards/{slug}", status_code=303)
+            new_val = not card._mapping["completed"]
+            conn.execute(cards_t.update().where(cards_t.c.id == card_id).values(completed=new_val, completed_at=utcnow() if new_val else None, completed_by=context.user_id if new_val else None))
+        return RedirectResponse(f"/boards/{slug}/cards/{card_id}", status_code=303)
+
+    @app.post("/boards/{slug}/cards/{card_id}/delete")
+    def card_delete(slug: str, card_id: int, context: CurrentContext):
+        with transaction(engine) as conn:
+            cards_t = _table(conn, "cards")
+            conn.execute(cards_t.delete().where(cards_t.c.id == card_id))
+        return RedirectResponse(f"/boards/{slug}", status_code=303)
+
+    @app.post("/boards/{slug}/cards/{card_id}/archive")
+    def card_archive(slug: str, card_id: int, context: CurrentContext):
+        from openboard.core.schema import utcnow
+        with transaction(engine) as conn:
+            cards_t = _table(conn, "cards")
+            conn.execute(cards_t.update().where(cards_t.c.id == card_id).values(archived=True, archived_at=utcnow()))
+        return RedirectResponse(f"/boards/{slug}", status_code=303)
+
+    # --- Labels ---
+
+    @app.post("/boards/{slug}/labels")
+    async def label_create(request: Request, slug: str, context: CurrentContext):
+        form = dict(await request.form())
+        name = form.get("name", "").strip()
+        color = form.get("color", "#3B82F6")
+        if not name:
+            return RedirectResponse(f"/boards/{slug}", status_code=303)
+        with transaction(engine) as conn:
+            labels_t = _table(conn, "labels")
+            bid = _get_board_id(conn, slug)
+            max_pos = conn.execute(select(func.max(labels_t.c.position)).where(labels_t.c.board_id == bid)).scalar() or 0
+            conn.execute(labels_t.insert().values(board_id=bid, name=name, color=color, position=max_pos + 1))
+        return RedirectResponse(f"/boards/{slug}", status_code=303)
+
+    @app.post("/boards/{slug}/cards/{card_id}/labels")
+    async def card_labels_update(request: Request, slug: str, card_id: int, context: CurrentContext):
+        form = await request.form()
+        label_ids = [int(v) for v in form.getlist("label_ids") if str(v).isdigit()]
+        with transaction(engine) as conn:
+            card_labels_t = _table(conn, "card_labels")
+            conn.execute(card_labels_t.delete().where(card_labels_t.c.card_id == card_id))
+            for lid in label_ids:
+                conn.execute(card_labels_t.insert().values(card_id=card_id, label_id=lid))
+        return RedirectResponse(f"/boards/{slug}/cards/{card_id}", status_code=303)
+
+    # --- Comments ---
+
+    @app.post("/boards/{slug}/cards/{card_id}/comments")
+    async def comment_create(request: Request, slug: str, card_id: int, context: CurrentContext):
+        form = dict(await request.form())
+        body = form.get("body", "").strip()
+        if not body:
+            return RedirectResponse(f"/boards/{slug}/cards/{card_id}", status_code=303)
+        with transaction(engine) as conn:
+            comments_t = _table(conn, "comments")
+            conn.execute(comments_t.insert().values(card_id=card_id, user_id=context.user_id, body=body))
+        return RedirectResponse(f"/boards/{slug}/cards/{card_id}", status_code=303)
+
+    @app.post("/boards/{slug}/comments/{comment_id}/delete")
+    def comment_delete(slug: str, comment_id: int, context: CurrentContext):
+        with transaction(engine) as conn:
+            comments_t = _table(conn, "comments")
+            conn.execute(comments_t.delete().where(comments_t.c.id == comment_id))
+        return RedirectResponse(f"/boards/{slug}", status_code=303)
+
+    # --- Attachments ---
+
+    @app.post("/boards/{slug}/cards/{card_id}/attachments")
+    async def attachment_upload(
+        request: Request, slug: str, card_id: int, context: CurrentContext,
+    ):
+        import os, uuid
+        from pathlib import Path
+        from openboard.config import get_settings as _gs
+        settings = _gs()
+
+        form = await request.form()
+        upload = form.get("file")
+        if upload is None or not hasattr(upload, "read"):
+            return RedirectResponse(f"/boards/{slug}/cards/{card_id}", status_code=303)
+
+        content = await upload.read()
+        if len(content) > settings.max_upload_size:
+            return templates.TemplateResponse(request, "error.html",
+                {"message": "File too large (max 10 MB)", "context": context}, status_code=413)
+
+        filename = getattr(upload, "filename", "") or "unnamed"
+        mime_type = getattr(upload, "content_type", "") or ""
+        is_image = mime_type.startswith("image/")
+        stored_name = f"{uuid.uuid4().hex}_{filename}"
+
+        # Save to uploads/{slug}/{card_id}/
+        upload_path = Path(settings.upload_dir) / slug / str(card_id)
+        upload_path.mkdir(parents=True, exist_ok=True)
+        file_path = upload_path / stored_name
+        file_path.write_bytes(content)
+
+        with transaction(engine) as conn:
+            att_t = _table(conn, "attachments")
+            conn.execute(att_t.insert().values(
+                card_id=card_id, filename=filename, stored_filename=str(file_path),
+                file_size=len(content), mime_type=mime_type, is_image=is_image,
+                uploaded_by=context.user_id,
+            ))
+        return RedirectResponse(f"/boards/{slug}/cards/{card_id}", status_code=303)
+
+    @app.get("/boards/{slug}/attachments/{att_id}")
+    def attachment_download(slug: str, att_id: int, context: CurrentContext):
+        from pathlib import Path
+
+        from fastapi.responses import FileResponse
+        with transaction(engine) as conn:
+            att_t = _table(conn, "attachments")
+            row = conn.execute(select(att_t).where(att_t.c.id == att_id).limit(1)).first()
+            if row is None:
+                return RedirectResponse(f"/boards/{slug}", status_code=303)
+            m = dict(row._mapping)
+        path = m["stored_filename"]
+        if not Path(path).exists():
+            return RedirectResponse(f"/boards/{slug}", status_code=303)
+        return FileResponse(path, filename=m["filename"], media_type=m.get("mime_type") or "application/octet-stream")
+
+    @app.post("/boards/{slug}/attachments/{att_id}/delete")
+    def attachment_delete(slug: str, att_id: int, context: CurrentContext):
+        from pathlib import Path
+        with transaction(engine) as conn:
+            att_t = _table(conn, "attachments")
+            row = conn.execute(select(att_t).where(att_t.c.id == att_id).limit(1)).first()
+            if row:
+                p = Path(row._mapping["stored_filename"])
+                if p.exists():
+                    p.unlink()
+                conn.execute(att_t.delete().where(att_t.c.id == att_id))
+        return RedirectResponse(f"/boards/{slug}", status_code=303)
+
+    @app.post("/boards/{slug}/cards/{card_id}/attachments/{att_id}/cover")
+    def attachment_set_cover(slug: str, card_id: int, att_id: int, context: CurrentContext):
+        with transaction(engine) as conn:
+            cards_t = _table(conn, "cards")
+            conn.execute(cards_t.update().where(cards_t.c.id == card_id).values(cover_attachment_id=att_id))
+        return RedirectResponse(f"/boards/{slug}/cards/{card_id}", status_code=303)
+
+    @app.post("/boards/{slug}/cards/{card_id}/remove-cover")
+    def card_remove_cover(slug: str, card_id: int, context: CurrentContext):
+        with transaction(engine) as conn:
+            cards_t = _table(conn, "cards")
+            conn.execute(cards_t.update().where(cards_t.c.id == card_id).values(cover_attachment_id=None))
+        return RedirectResponse(f"/boards/{slug}/cards/{card_id}", status_code=303)
+
+    # --- Voting ---
+
+    @app.post("/boards/{slug}/cards/{card_id}/vote")
+    def card_vote(slug: str, card_id: int, context: CurrentContext):
+        from openboard.core.schema import utcnow
+        from sqlalchemy import and_ as _and
+        with transaction(engine) as conn:
+            votes_t = _table(conn, "card_votes")
+            existing = conn.execute(
+                select(votes_t.c.id).where(_and(votes_t.c.card_id == card_id, votes_t.c.user_id == context.user_id)).limit(1)
+            ).first()
+            if existing is None:
+                conn.execute(votes_t.insert().values(card_id=card_id, user_id=context.user_id, voted_at=utcnow()))
+        return RedirectResponse(f"/boards/{slug}/cards/{card_id}", status_code=303)
+
+    @app.post("/boards/{slug}/cards/{card_id}/unvote")
+    def card_unvote(slug: str, card_id: int, context: CurrentContext):
+        from sqlalchemy import and_ as _and
+        with transaction(engine) as conn:
+            votes_t = _table(conn, "card_votes")
+            conn.execute(votes_t.delete().where(_and(votes_t.c.card_id == card_id, votes_t.c.user_id == context.user_id)))
+        return RedirectResponse(f"/boards/{slug}/cards/{card_id}", status_code=303)
+
+    # --- Checklists ---
+
+    @app.post("/boards/{slug}/cards/{card_id}/checklists")
+    async def checklist_create(request: Request, slug: str, card_id: int, context: CurrentContext):
+        form = dict(await request.form())
+        title = form.get("title", "Checklist").strip() or "Checklist"
+        with transaction(engine) as conn:
+            cl_t = _table(conn, "checklists")
+            max_pos = conn.execute(select(func.max(cl_t.c.position)).where(cl_t.c.card_id == card_id)).scalar() or 0
+            conn.execute(cl_t.insert().values(card_id=card_id, title=title, position=max_pos + 1))
+        return RedirectResponse(f"/boards/{slug}/cards/{card_id}", status_code=303)
+
+    @app.post("/boards/{slug}/checklists/{cl_id}/delete")
+    def checklist_delete(slug: str, cl_id: int, context: CurrentContext):
+        with transaction(engine) as conn:
+            cl_t = _table(conn, "checklists")
+            items_t = _table(conn, "checklist_items")
+            conn.execute(items_t.delete().where(items_t.c.checklist_id == cl_id))
+            conn.execute(cl_t.delete().where(cl_t.c.id == cl_id))
+        return RedirectResponse(f"/boards/{slug}", status_code=303)
+
+    @app.post("/boards/{slug}/checklists/{cl_id}/items")
+    async def checklist_item_add(request: Request, slug: str, cl_id: int, context: CurrentContext):
+        form = dict(await request.form())
+        text = form.get("text", "").strip()
+        if not text:
+            return RedirectResponse(f"/boards/{slug}", status_code=303)
+        with transaction(engine) as conn:
+            cl_t = _table(conn, "checklists")
+            cl_row = conn.execute(select(cl_t.c.id).where(cl_t.c.id == cl_id).limit(1)).first()
+            if cl_row is None:
+                return RedirectResponse(f"/boards/{slug}", status_code=303)
+            items_t = _table(conn, "checklist_items")
+            max_pos = conn.execute(select(func.max(items_t.c.position)).where(items_t.c.checklist_id == cl_id)).scalar() or 0
+            conn.execute(items_t.insert().values(checklist_id=cl_id, text=text, position=max_pos + 1))
+        return RedirectResponse(f"/boards/{slug}", status_code=303)
+
+    @app.post("/boards/{slug}/checklists/items/{item_id}/toggle")
+    def checklist_item_toggle(slug: str, item_id: int, context: CurrentContext):
+        from openboard.core.schema import utcnow
+        with transaction(engine) as conn:
+            items_t = _table(conn, "checklist_items")
+            row = conn.execute(select(items_t).where(items_t.c.id == item_id).limit(1)).first()
+            if row:
+                new_val = not row._mapping["checked"]
+                conn.execute(items_t.update().where(items_t.c.id == item_id).values(
+                    checked=new_val, completed_at=utcnow() if new_val else None,
+                ))
+        return RedirectResponse(f"/boards/{slug}", status_code=303)
+
+    @app.post("/boards/{slug}/checklists/items/{item_id}/delete")
+    def checklist_item_delete(slug: str, item_id: int, context: CurrentContext):
+        with transaction(engine) as conn:
+            items_t = _table(conn, "checklist_items")
+            conn.execute(items_t.delete().where(items_t.c.id == item_id))
+        return RedirectResponse(f"/boards/{slug}", status_code=303)
+
+    # --- Stub routes (placeholders for upcoming phases) ---
+
+    @app.get("/search", response_class=HTMLResponse)
+    def search_page(request: Request, context: CurrentContext, q: str = ""):
+        with transaction(engine) as conn:
+            data = global_search(conn, context.user_id, q)
+            boards_sidebar = _user_boards(conn, context.user_id)
+        return templates.TemplateResponse(request, "search.html", {
+            "query": data["query"],
+            "groups": data["groups"],
+            "total": data["total"],
+            "context": context,
+            "boards": boards_sidebar,
+        })
+
+    @app.get("/api/search")
+    def api_search(context: CurrentContext, q: str = "", limit: int = 10):
+        limit = min(max(limit, 1), 50)
+        with transaction(engine) as conn:
+            data = global_search(conn, context.user_id, q, limit=limit)
+        flat = []
+        for group in data["groups"]:
+            for item in group["results"]:
+                flat.append({
+                    "type": item["type"],
+                    "id": item["id"],
+                    "title": item["title"],
+                    "subtitle": item.get("subtitle", ""),
+                    "board_name": group["board_name"],
+                    "board_slug": group["board_slug"],
+                    "url": item["url"],
+                })
+        return JSONResponse({"query": data["query"], "results": flat, "total": data["total"]})
+
+    @app.get("/activity", response_class=HTMLResponse)
+    def activity_page(request: Request, context: CurrentContext):
+        from sqlalchemy import desc as _desc
+        with transaction(engine) as conn:
+            audit = _table(conn, "sys_audit_log")
+            users = _table(conn, "sys_users")
+            entries = conn.execute(
+                select(audit, users.c.name.label("actor_name"), users.c.avatar_color.label("actor_color"))
+                .outerjoin(users, audit.c.user_id == users.c.id)
+                .order_by(_desc(audit.c.occurred_at)).limit(50)
+            ).all()
+            activity = []
+            for row in entries:
+                m = row._mapping
+                activity.append({
+                    "actor_name": m.get("actor_name") or "System",
+                    "actor_color": m.get("actor_color") or "#6B7280",
+                    "operation": m["operation"],
+                    "object_type": m["object_type"],
+                    "occurred_at": m["occurred_at"],
+                })
+            boards_sidebar = _user_boards(conn, context.user_id)
+        return templates.TemplateResponse(request, "activity.html", {
+            "activity": activity, "context": context, "boards": boards_sidebar,
+        })
+
+    @app.get("/stats", response_class=HTMLResponse)
+    def stats_page(request: Request, context: CurrentContext):
+        with transaction(engine) as conn:
+            boards_sidebar = _user_boards(conn, context.user_id)
+            cards_t = _table(conn, "cards")
+            from sqlalchemy import func as _f
+            total_cards = conn.execute(
+                select(_f.count()).select_from(cards_t).where(cards_t.c.archived == False)
+            ).scalar() or 0
+            completed = conn.execute(
+                select(_f.count()).select_from(cards_t).where(
+                    and_(cards_t.c.completed == True, cards_t.c.archived == False)
+                )
+            ).scalar() or 0
+            in_progress = total_cards - completed
+        return templates.TemplateResponse(request, "stub.html", {
+            "title": "Statistics", "icon": "chart-bar",
+            "description": f"Cards in progress: {in_progress} / Completed: {completed} / Total: {total_cards}. Detailed stats coming in Phase 8.",
+            "context": context, "boards": boards_sidebar,
+        })
+
+    @app.get("/users", response_class=HTMLResponse)
+    def users_page(request: Request, context: CurrentContext):
+        if not context.is_admin:
+            return templates.TemplateResponse(request, "error.html",
+                {"message": "Admin access required", "context": context}, status_code=403)
+        with transaction(engine) as conn:
+            users_t = _table(conn, "sys_users")
+            all_users = conn.execute(select(users_t).order_by(users_t.c.created_at)).all()
+            boards_sidebar = _user_boards(conn, context.user_id)
+        return templates.TemplateResponse(request, "users.html", {
+            "all_users": [dict(u._mapping) for u in all_users],
+            "context": context, "boards": boards_sidebar,
+        })
+
+    @app.get("/archive", response_class=HTMLResponse)
+    def archive_page(request: Request, context: CurrentContext):
+        with transaction(engine) as conn:
+            boards_t = _table(conn, "sys_boards")
+            cards_t = _table(conn, "cards")
+            columns_t = _table(conn, "columns")
+            members = _table(conn, "sys_board_members")
+
+            board_ids = [r._mapping["board_id"] for r in conn.execute(
+                select(members.c.board_id).where(members.c.user_id == context.user_id)
+            ).all()]
+
+            archived_boards = conn.execute(
+                select(boards_t).where(boards_t.c.id.in_(board_ids) if board_ids else boards_t.c.id == -1).where(boards_t.c.archived == True)
+            ).all() if board_ids else []
+
+            archived_cards = conn.execute(
+                select(cards_t).where(
+                    and_(cards_t.c.board_id.in_(board_ids) if board_ids else cards_t.c.id == -1,
+                         cards_t.c.archived == True)
+                ).order_by(cards_t.c.archived_at.desc()).limit(50)
+            ).all() if board_ids else []
+
+            boards_sidebar = _user_boards(conn, context.user_id)
+        return templates.TemplateResponse(request, "archive.html", {
+            "archived_boards": [dict(b._mapping) for b in archived_boards],
+            "archived_cards": [dict(c._mapping) for c in archived_cards],
+            "context": context, "boards": boards_sidebar,
+        })
+
+    @app.get("/profile", response_class=HTMLResponse)
+    def profile_page(request: Request, context: CurrentContext):
+        with transaction(engine) as conn:
+            boards_sidebar = _user_boards(conn, context.user_id)
+        return templates.TemplateResponse(request, "stub.html", {
+            "title": "Profile", "icon": "user-circle",
+            "description": f"Logged in as {context.user_name} ({context.user_email}). Profile editing coming in Phase 9.",
+            "context": context, "boards": boards_sidebar,
+        })
+
+
+    return app

@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% set active_section = 'archive' %}
+
+{% block content %}
+<div class="space-y-6">
+  <div>
+    <h1 class="text-2xl font-semibold text-primary-dark">Archive</h1>
+    <p class="text-sm text-slate-500 mt-1">Archived boards and cards</p>
+  </div>
+
+  {% if archived_boards %}
+  <div>
+    <h2 class="text-sm font-semibold uppercase tracking-wider text-slate-400 mb-3">Archived Boards</h2>
+    <div class="bg-surface-card border border-surface-border rounded-xl divide-y divide-surface-border">
+      {% for board in archived_boards %}
+      <div class="px-4 py-3 flex items-center justify-between">
+        <span class="text-sm text-slate-700">{{ board.name }}</span>
+        <span class="text-xs text-slate-400">{{ board.archived_at.strftime("%d.%m.%Y") if board.archived_at else '' }}</span>
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+  {% endif %}
+
+  {% if archived_cards %}
+  <div>
+    <h2 class="text-sm font-semibold uppercase tracking-wider text-slate-400 mb-3">Archived Cards</h2>
+    <div class="bg-surface-card border border-surface-border rounded-xl divide-y divide-surface-border">
+      {% for card in archived_cards %}
+      <div class="px-4 py-3 flex items-center justify-between">
+        <span class="text-sm text-slate-700">{{ card.title }}</span>
+        <span class="text-xs text-slate-400">{{ card.archived_at.strftime("%d.%m.%Y") if card.archived_at else '' }}</span>
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+  {% endif %}
+
+  {% if not archived_boards and not archived_cards %}
+  <div class="bg-surface-card border border-surface-border rounded-xl p-12 text-center">
+    <p class="text-slate-400">Archive is empty</p>
+  </div>
+  {% endif %}
+</div>
+{% endblock %}
