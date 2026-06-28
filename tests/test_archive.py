@@ -106,7 +106,7 @@ def test_restore_rejects_non_owner(app_state) -> None:
 
     # Manager is an editor → lacks owner rights → PermissionDenied → 500 by
     # default handler, but the card stays archived (no mutation).
-    assert response.status_code >= 400
+    assert response.status_code == 404
     with transaction(engine) as conn:
         cards = engine._openboard_metadata.tables["cards"]
         row = conn.execute(select(cards).where(cards.c.id == 1)).first()

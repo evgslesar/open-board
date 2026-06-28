@@ -5,7 +5,7 @@ from calendar import monthrange
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 from markupsafe import Markup
 from sqlalchemy import and_, desc, func, select
@@ -52,6 +52,12 @@ from openboard.core.stats import (
     build_chart_payload,
     card_status_summary,
     cards_by_assignee,
+)
+from openboard.core.board_io import export_board_csv, export_board_json, import_board_json
+from openboard.core.board_templates import (
+    create_board_from_template,
+    list_templates,
+    save_board_as_template,
 )
 from openboard.db import transaction
 
@@ -680,6 +686,90 @@ def create_app() -> FastAPI:
             conn.execute(boards_t.delete().where(boards_t.c.id == bid))
         return RedirectResponse("/", status_code=303)
 
+    @app.get("/boards/{slug}/export")
+    def board_export(slug: str, context: CurrentContext, format: str = "json"):
+        with transaction(engine) as conn:
+            board = _board_with_access(conn, context, slug)
+            if board is None:
+                return JSONResponse({"error": "Board not found"}, status_code=404)
+            if format == "csv":
+                content = export_board_csv(conn, board["id"])
+                filename = f"{slug}.csv"
+                return Response(
+                    content=content,
+                    media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+                )
+            payload = export_board_json(conn, board["id"])
+        filename = f"{slug}.json"
+        return JSONResponse(
+            payload,
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
+
+    @app.post("/boards/{slug}/save-template")
+    async def board_save_template(request: Request, slug: str, context: CurrentContext):
+        form = dict(await request.form())
+        name = form.get("name", "").strip()
+        description = form.get("description", "").strip() or None
+        if not name:
+            return toast_redirect(f"/boards/{slug}/edit", "Template name is required")
+        with transaction(engine) as conn:
+            board = _board_with_access(conn, context, slug, min_role="owner")
+            if board is None:
+                return RedirectResponse("/", status_code=303)
+            save_board_as_template(conn, board["id"], name, description, context.user_id)
+            log_audit(conn, context, "board", "saved board template",
+                      board_id=board["id"], after={"template_name": name})
+        return toast_redirect("/templates", f'Template "{name}" saved')
+
+    @app.post("/boards/import")
+    async def board_import(request: Request, context: CurrentContext):
+        form = await request.form()
+        upload = form.get("file")
+        if upload is None or not getattr(upload, "filename", None):
+            return toast_redirect("/templates", "Choose a JSON file to import")
+        raw = await upload.read()
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return toast_redirect("/templates", "Invalid JSON file")
+        try:
+            with transaction(engine) as conn:
+                board_id, slug = import_board_json(conn, context.user_id, data)
+                log_audit(conn, context, "board", "imported board",
+                          board_id=board_id, object_id=board_id,
+                          after={"name": data.get("board", {}).get("name")})
+        except ValueError as exc:
+            return toast_redirect("/templates", str(exc))
+        return toast_redirect(f"/boards/{slug}", "Board imported")
+
+    @app.get("/templates", response_class=HTMLResponse)
+    def templates_page(request: Request, context: CurrentContext):
+        with transaction(engine) as conn:
+            all_templates = list_templates(conn)
+            boards_sidebar = _user_boards(conn, context.user_id)
+        return templates.TemplateResponse(request, "templates.html", {
+            "all_templates": all_templates,
+            "context": context,
+            "boards": boards_sidebar,
+        })
+
+    @app.post("/boards/from-template/{template_id}")
+    async def board_from_template(request: Request, template_id: int, context: CurrentContext):
+        form = dict(await request.form())
+        name = form.get("name", "").strip() or None
+        try:
+            with transaction(engine) as conn:
+                board_id, slug = create_board_from_template(
+                    conn, context.user_id, template_id, name=name,
+                )
+                log_audit(conn, context, "board", "created board from template",
+                          board_id=board_id, object_id=board_id)
+        except ValueError as exc:
+            return toast_redirect("/templates", str(exc))
+        return toast_redirect(f"/boards/{slug}", "Board created from template")
+
     # --- Board View (Kanban) ---
 
     @app.get("/boards/{slug}", response_class=HTMLResponse)
@@ -1207,11 +1297,12 @@ def create_app() -> FastAPI:
             if comment is None:
                 return RedirectResponse(f"/boards/{slug}", status_code=303)
             if comment["user_id"] != context.user_id and not context.is_admin:
-                return RedirectResponse(f"/boards/{slug}", status_code=303)
+                return RedirectResponse(f"/boards/{slug}/cards/{comment['card_id']}", status_code=303)
+            card_id = comment["card_id"]
             comments_t = _table(conn, "comments")
             log_audit(conn, context, "comment", "deleted comment", board_id=board["id"], object_id=comment_id)
             conn.execute(comments_t.delete().where(comments_t.c.id == comment_id))
-        return RedirectResponse(f"/boards/{slug}", status_code=303)
+        return RedirectResponse(f"/boards/{slug}/cards/{card_id}", status_code=303)
 
     # --- Attachments ---
 
@@ -1287,13 +1378,15 @@ def create_app() -> FastAPI:
                 return RedirectResponse(f"/boards/{slug}", status_code=303)
             att_t = _table(conn, "attachments")
             attachment = _attachment_for_board(conn, board["id"], att_id)
-            if attachment:
-                p = Path(attachment["stored_filename"])
-                if p.exists():
-                    p.unlink()
-                log_audit(conn, context, "attachment", "deleted file", board_id=board["id"], object_id=att_id, before={"filename": attachment["filename"]})
-                conn.execute(att_t.delete().where(att_t.c.id == att_id))
-        return RedirectResponse(f"/boards/{slug}", status_code=303)
+            if attachment is None:
+                return RedirectResponse(f"/boards/{slug}", status_code=303)
+            card_id = attachment["card_id"]
+            p = Path(attachment["stored_filename"])
+            if p.exists():
+                p.unlink()
+            log_audit(conn, context, "attachment", "deleted file", board_id=board["id"], object_id=att_id, before={"filename": attachment["filename"]})
+            conn.execute(att_t.delete().where(att_t.c.id == att_id))
+        return RedirectResponse(f"/boards/{slug}/cards/{card_id}", status_code=303)
 
     @app.post("/boards/{slug}/cards/{card_id}/attachments/{att_id}/cover")
     def attachment_set_cover(slug: str, card_id: int, att_id: int, context: CurrentContext):
@@ -1376,29 +1469,31 @@ def create_app() -> FastAPI:
             checklist = None if board is None else _checklist_for_board(conn, board["id"], cl_id)
             if checklist is None:
                 return RedirectResponse(f"/boards/{slug}", status_code=303)
+            card_id = checklist["card_id"]
             cl_t = _table(conn, "checklists")
             items_t = _table(conn, "checklist_items")
-            log_audit(conn, context, "checklist", "deleted checklist", board_id=board["id"], object_id=checklist["card_id"], before={"title": checklist.get("title")})
+            log_audit(conn, context, "checklist", "deleted checklist", board_id=board["id"], object_id=card_id, before={"title": checklist.get("title")})
             conn.execute(items_t.delete().where(items_t.c.checklist_id == cl_id))
             conn.execute(cl_t.delete().where(cl_t.c.id == cl_id))
-        return RedirectResponse(f"/boards/{slug}", status_code=303)
+        return RedirectResponse(f"/boards/{slug}/cards/{card_id}", status_code=303)
 
     @app.post("/boards/{slug}/checklists/{cl_id}/items")
     async def checklist_item_add(request: Request, slug: str, cl_id: int, context: CurrentContext):
         form = dict(await request.form())
         text = form.get("text", "").strip()
-        if not text:
-            return RedirectResponse(f"/boards/{slug}", status_code=303)
         with transaction(engine) as conn:
             board = _board_with_access(conn, context, slug, min_role="editor")
             checklist = None if board is None else _checklist_for_board(conn, board["id"], cl_id)
             if checklist is None:
                 return RedirectResponse(f"/boards/{slug}", status_code=303)
-            items_t = _table(conn, "checklist_items")
-            max_pos = conn.execute(select(func.max(items_t.c.position)).where(items_t.c.checklist_id == cl_id)).scalar() or 0
-            conn.execute(items_t.insert().values(checklist_id=cl_id, text=text, position=max_pos + 1))
-            log_audit(conn, context, "checklist", "added checklist item", board_id=board["id"], object_id=checklist["card_id"], after={"text": text})
-        return RedirectResponse(f"/boards/{slug}", status_code=303)
+            card_id = checklist["card_id"]
+            if text:
+                items_t = _table(conn, "checklist_items")
+                max_pos = conn.execute(select(func.max(items_t.c.position)).where(items_t.c.checklist_id == cl_id)).scalar() or 0
+                conn.execute(items_t.insert().values(checklist_id=cl_id, text=text, position=max_pos + 1))
+                log_audit(conn, context, "checklist", "added checklist item", board_id=board["id"], object_id=card_id, after={"text": text})
+        # Keep the card open: checklist items are usually added in a batch.
+        return RedirectResponse(f"/boards/{slug}/cards/{card_id}", status_code=303)
 
     @app.post("/boards/{slug}/checklists/items/{item_id}/toggle")
     def checklist_item_toggle(slug: str, item_id: int, context: CurrentContext):
@@ -1408,6 +1503,7 @@ def create_app() -> FastAPI:
             item = None if board is None else _checklist_item_for_board(conn, board["id"], item_id)
             if item is None:
                 return RedirectResponse(f"/boards/{slug}", status_code=303)
+            card_id = item["card_id"]
             items_t = _table(conn, "checklist_items")
             row = conn.execute(select(items_t).where(items_t.c.id == item_id).limit(1)).first()
             if row:
@@ -1416,8 +1512,8 @@ def create_app() -> FastAPI:
                     checked=new_val, completed_at=utcnow() if new_val else None,
                 ))
                 if new_val:
-                    log_audit(conn, context, "checklist", "checked checklist item", board_id=board["id"], object_id=item["card_id"], after={"text": row._mapping.get("text")})
-        return RedirectResponse(f"/boards/{slug}", status_code=303)
+                    log_audit(conn, context, "checklist", "checked checklist item", board_id=board["id"], object_id=card_id, after={"text": row._mapping.get("text")})
+        return RedirectResponse(f"/boards/{slug}/cards/{card_id}", status_code=303)
 
     @app.post("/boards/{slug}/checklists/items/{item_id}/delete")
     def checklist_item_delete(slug: str, item_id: int, context: CurrentContext):
@@ -1426,12 +1522,11 @@ def create_app() -> FastAPI:
             item = None if board is None else _checklist_item_for_board(conn, board["id"], item_id)
             if item is None:
                 return RedirectResponse(f"/boards/{slug}", status_code=303)
+            card_id = item["card_id"]
             items_t = _table(conn, "checklist_items")
-            log_audit(conn, context, "checklist", "deleted checklist item", board_id=board["id"], object_id=item["card_id"])
+            log_audit(conn, context, "checklist", "deleted checklist item", board_id=board["id"], object_id=card_id)
             conn.execute(items_t.delete().where(items_t.c.id == item_id))
-        return RedirectResponse(f"/boards/{slug}", status_code=303)
-
-    # --- Stub routes (placeholders for upcoming phases) ---
+        return RedirectResponse(f"/boards/{slug}/cards/{card_id}", status_code=303)
 
     # --- Notifications & Watch ---
 
@@ -1981,6 +2076,13 @@ def create_app() -> FastAPI:
             {"message": "Item not found or you don't have permission to restore it",
              "context": context}, status_code=404)
 
+    def _require_owner_or_404(conn, ctx: RequestContext, board_id: int, request: Request):
+        try:
+            require_board_access(conn, ctx, board_id, min_role="owner")
+        except PermissionDenied:
+            return _restore_or_404(request, ctx)
+        return None
+
     @app.post("/archive/boards/{board_id}/restore")
     def archive_restore_board(request: Request, board_id: int, context: CurrentContext):
         with transaction(engine) as conn:
@@ -1988,7 +2090,9 @@ def create_app() -> FastAPI:
             row = conn.execute(select(boards_t).where(boards_t.c.id == board_id).limit(1)).first()
             if row is None:
                 return _restore_or_404(request, context)
-            require_board_access(conn, context, board_id, min_role="owner")
+            denied = _require_owner_or_404(conn, context, board_id, request)
+            if denied:
+                return denied
             conn.execute(boards_t.update().where(boards_t.c.id == board_id).values(
                 archived=False, archived_at=None))
             log_audit(conn, context, "board", "restored board",
@@ -2003,7 +2107,9 @@ def create_app() -> FastAPI:
             if row is None:
                 return _restore_or_404(request, context)
             board_id = row._mapping["board_id"]
-            require_board_access(conn, context, board_id, min_role="owner")
+            denied = _require_owner_or_404(conn, context, board_id, request)
+            if denied:
+                return denied
             conn.execute(columns_t.update().where(columns_t.c.id == column_id).values(
                 archived=False, archived_at=None))
             log_audit(conn, context, "column", "restored column",
@@ -2018,7 +2124,9 @@ def create_app() -> FastAPI:
             if row is None:
                 return _restore_or_404(request, context)
             board_id = row._mapping["board_id"]
-            require_board_access(conn, context, board_id, min_role="owner")
+            denied = _require_owner_or_404(conn, context, board_id, request)
+            if denied:
+                return denied
             conn.execute(cards_t.update().where(cards_t.c.id == card_id).values(
                 archived=False, archived_at=None))
             log_audit(conn, context, "card", "restored card",
