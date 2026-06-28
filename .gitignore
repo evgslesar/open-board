@@ -9,6 +9,10 @@ __pycache__/
 # Data & uploads
 data/
 uploads/
+*.db
+
+# Local screenshot captures (committed: screenshots/optimized/*.webp)
+screenshots/*.png
 
 # IDE
 .opencode/
