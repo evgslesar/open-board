@@ -116,3 +116,34 @@ def test_export_includes_checklists(auth_client: TestClient, app_state) -> None:
         data = export_board_json(conn, 1)
     for card in data["cards"]:
         assert "checklists" in card
+
+
+def test_export_board_with_attachments(app_state) -> None:
+    """Regression: export must not crash on boards that have attachments.
+
+    Previously `export_board_json` read a non-existent `size_bytes` column
+    (the schema column is `file_size`), raising KeyError.
+    """
+    engine, _ = app_state
+    from sqlalchemy import select
+
+    with transaction(engine) as conn:
+        att = engine._openboard_metadata.tables["attachments"]
+        cards = engine._openboard_metadata.tables["cards"]
+        card = conn.execute(select(cards.c.id).limit(1)).first()
+        assert card is not None
+        if conn.execute(select(att.c.id).where(att.c.card_id == card._mapping["id"]).limit(1)).first() is None:
+            conn.execute(att.insert().values(
+                card_id=card._mapping["id"],
+                filename="report.txt",
+                stored_filename="some_path.txt",
+                file_size=2048,
+                mime_type="text/plain",
+                is_image=False,
+                uploaded_by=1,
+            ))
+        data = export_board_json(conn, 1)
+
+    card_with_att = next(c for c in data["cards"] if c["attachments"])
+    assert card_with_att["attachments"][0]["size_bytes"] == 2048
+

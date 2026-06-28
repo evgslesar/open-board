@@ -129,7 +129,7 @@ def export_board_json(conn: Connection, board_id: int) -> dict:
             attachments_by_card.setdefault(m["card_id"], []).append({
                 "filename": m["filename"],
                 "mime_type": m["mime_type"],
-                "size_bytes": m["size_bytes"],
+                "size_bytes": m["file_size"],
                 "is_image": m["is_image"],
             })
 

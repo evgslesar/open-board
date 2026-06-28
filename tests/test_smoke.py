@@ -70,3 +70,31 @@ def test_card_move_api(auth_client: TestClient) -> None:
     )
     assert response.status_code == 200
     assert response.json() == {"ok": True}
+
+
+def test_card_move_rejects_invalid_json(auth_client: TestClient) -> None:
+    response = auth_client.post(
+        "/boards/product-development/cards/1/move",
+        content="not-json",
+        headers={"Content-Type": "application/json"},
+    )
+    assert response.status_code == 400
+    assert response.json()["error"] == "Invalid JSON"
+
+
+def test_column_reorder_rejects_invalid_json(auth_client: TestClient) -> None:
+    response = auth_client.post(
+        "/boards/product-development/columns/reorder",
+        content="not-json",
+        headers={"Content-Type": "application/json"},
+    )
+    assert response.status_code == 400
+
+
+def test_calendar_due_rejects_invalid_json(auth_client: TestClient) -> None:
+    response = auth_client.post(
+        "/boards/product-development/cards/1/calendar-due",
+        content="not-json",
+        headers={"Content-Type": "application/json"},
+    )
+    assert response.status_code == 400

@@ -836,7 +836,10 @@ def create_app() -> FastAPI:
     @app.post("/boards/{slug}/cards/{card_id}/calendar-due")
     async def card_calendar_due(request: Request, slug: str, card_id: int, context: CurrentContext):
         from datetime import datetime as _dt
-        data = json.loads(await request.body())
+        try:
+            data = json.loads(await request.body())
+        except json.JSONDecodeError:
+            return JSONResponse({"ok": False, "error": "Invalid JSON"}, status_code=400)
         due_str = data.get("due_date")
         due_val = None
         if due_str:
@@ -845,7 +848,7 @@ def create_app() -> FastAPI:
             except ValueError:
                 due_val = None
         with transaction(engine) as conn:
-            board = _board_with_access(conn, context, slug)
+            board = _board_with_access(conn, context, slug, min_role="editor")
             if board is None:
                 return JSONResponse({"ok": False}, status_code=404)
             cards_t = _table(conn, "cards")
@@ -915,7 +918,10 @@ def create_app() -> FastAPI:
 
     @app.post("/boards/{slug}/columns/reorder")
     async def column_reorder(request: Request, slug: str, context: CurrentContext):
-        data = json.loads(await request.body())
+        try:
+            data = json.loads(await request.body())
+        except json.JSONDecodeError:
+            return JSONResponse({"ok": False, "error": "Invalid JSON"}, status_code=400)
         order = data.get("order", [])
         with transaction(engine) as conn:
             board = _board_with_access(conn, context, slug, min_role="editor")

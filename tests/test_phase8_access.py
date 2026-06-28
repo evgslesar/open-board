@@ -103,6 +103,34 @@ def test_calendar_due_rejects_card_outside_board(app_state) -> None:
     assert response.json() == {"ok": False}
 
 
+def test_calendar_due_requires_editor(app_state) -> None:
+    """A board viewer must not be able to change a card's due date.
+
+    Regression: the calendar-due endpoint used to require only viewer access,
+    letting viewers mutate cards.
+    """
+    engine, client = app_state
+
+    # Demote manager to viewer on the product-development board.
+    with transaction(engine) as conn:
+        members = engine._openboard_metadata.tables["sys_board_members"]
+        conn.execute(
+            members.update()
+            .where(members.c.board_id == 1, members.c.user_id == 2)
+            .values(role="viewer")
+        )
+    _login_manager(client)
+
+    response = client.post(
+        "/boards/product-development/cards/1/calendar-due",
+        content=json.dumps({"due_date": "2026-07-01"}),
+        headers={"Content-Type": "application/json"},
+    )
+
+    assert response.status_code == 403
+    assert response.json()["ok"] is False
+
+
 def test_card_delete_rejects_card_outside_board(app_state) -> None:
     engine, client = app_state
     private_card_id = _seed_private_board(engine)

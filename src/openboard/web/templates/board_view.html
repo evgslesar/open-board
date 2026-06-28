@@ -289,7 +289,12 @@
 
 <script>
 function boardApp() {
-  const today = new Date('{{ today.isoformat() }}');
+  // Build `today` as a local-midnight Date so it compares consistently with
+  // due dates (also parsed as local midnight). Parsing the ISO date string
+  // directly with `new Date('YYYY-MM-DD')` would treat it as UTC and shift a
+  // day backwards for users west of UTC.
+  const _todayParts = '{{ today.isoformat() }}'.split('-').map(Number);
+  const today = new Date(_todayParts[0], _todayParts[1] - 1, _todayParts[2]);
   const weekEnd = new Date(today);
   weekEnd.setDate(weekEnd.getDate() + 7);
 
