@@ -14,8 +14,18 @@
     {% include "partials/global_search.html" %}
   </div>
 
-  <div class="hidden md:flex flex-1 justify-end items-center gap-2">
-    {% include "partials/topbar_actions.html" %}
+  {# Notifications bell — visible on all sizes #}
+  <div class="shrink-0">
+    {% include "partials/notifications_bell.html" %}
+  </div>
+
+  {# Profile avatar — desktop only (mobile uses the sidebar) #}
+  <div class="hidden md:flex items-center">
+    <a href="/profile" class="w-8 h-8 rounded-full flex items-center justify-center text-xs font-semibold text-primary-dark"
+       style="background-color: {{ context.avatar_color }}"
+       title="{{ context.user_name or context.user_email }}">
+      {{ (context.user_name or context.user_email or '?')[0] }}
+    </a>
   </div>
 </div>
 {% endif %}

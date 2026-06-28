@@ -36,6 +36,22 @@
       </div>
     </div>
 
+    <fieldset class="space-y-2 pt-1">
+      <legend class="block text-sm font-medium text-slate-600 mb-1.5">Board options</legend>
+      <label class="flex items-center gap-3 cursor-pointer">
+        <input type="checkbox" name="voting_enabled" value="1"
+               {{ 'checked' if board.voting_enabled is undefined or board.voting_enabled else '' }}
+               class="w-4 h-4 rounded border-surface-border text-primary focus:ring-primary">
+        <span class="text-sm text-slate-600">Allow voting on cards</span>
+      </label>
+      <label class="flex items-center gap-3 cursor-pointer">
+        <input type="checkbox" name="card_aging_enabled" value="1"
+               {{ 'checked' if board.card_aging_enabled else '' }}
+               class="w-4 h-4 rounded border-surface-border text-primary focus:ring-primary">
+        <span class="text-sm text-slate-600">Card aging — fade cards untouched for over a week</span>
+      </label>
+    </fieldset>
+
     <div class="flex items-center gap-3 pt-2">
       <button type="submit"
               class="px-5 py-2 bg-primary text-white font-medium rounded-lg hover:bg-primary-dark transition-colors">

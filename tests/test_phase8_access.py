@@ -137,7 +137,8 @@ def test_card_move_rejects_column_outside_board(app_state) -> None:
     )
 
     assert response.status_code == 404
-    assert response.json() == {"ok": False}
+    assert response.json()["ok"] is False
+    assert "error" in response.json()
 
 
 def test_comment_delete_requires_author_or_admin(app_state) -> None:

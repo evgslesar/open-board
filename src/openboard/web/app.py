@@ -18,8 +18,14 @@ from openboard.core.naming import unique_slug
 from openboard.core.security import (
     AuthenticationError,
     PermissionDenied,
+    assert_not_last_admin,
     authenticate,
+    email_exists,
+    hash_password,
     load_user_context,
+    next_avatar_color,
+    require_board_access,
+    verify_password,
 )
 from openboard.core.comments import render_comment_body
 from openboard.core.notifications import (
@@ -80,6 +86,20 @@ def safe_redirect_path(next_path: str | None) -> str:
     return next_path
 
 
+def _wants_json(request: Request) -> bool:
+    """True when the client expects a JSON API response (e.g. fetch from the board UI)."""
+    ct = request.headers.get("content-type", "")
+    accept = request.headers.get("accept", "")
+    return "application/json" in ct or "application/json" in accept
+
+
+def toast_redirect(path: str, message: str) -> RedirectResponse:
+    """Redirect with a toast message surfaced via the ?toast= query parameter."""
+    from urllib.parse import quote
+    sep = "&" if "?" in path else "?"
+    return RedirectResponse(f"{path}{sep}toast={quote(message)}", status_code=303)
+
+
 def _user_boards(conn, user_id: int, include_archived: bool = False) -> list[dict]:
     boards = _table(conn, "sys_boards")
     members = _table(conn, "sys_board_members")
@@ -122,6 +142,15 @@ def _user_board_ids(conn, user_id: int) -> list[int]:
         r._mapping["board_id"]
         for r in conn.execute(select(members.c.board_id).where(members.c.user_id == user_id)).all()
     ]
+
+
+def _restore_board_ids(conn, user_id: int, is_admin: bool) -> set[int]:
+    """Board IDs where the user may restore archived items (owner, or any member if admin)."""
+    members = _table(conn, "sys_board_members")
+    q = select(members.c.board_id).where(members.c.user_id == user_id)
+    if not is_admin:
+        q = q.where(members.c.role == "owner")
+    return {r._mapping["board_id"] for r in conn.execute(q).all()}
 
 
 def _dashboard_stats(conn, user_id: int) -> dict:
@@ -174,7 +203,7 @@ def _board_members(conn, board_id: int) -> list[dict]:
     return [dict(r._mapping) for r in rows]
 
 
-def _enrich_board_cards(conn, board_id: int) -> tuple[list[dict], list[dict], list[dict]]:
+def _enrich_board_cards(conn, board_id: int, *, card_aging: bool = False) -> tuple[list[dict], list[dict], list[dict]]:
     """Load columns with enriched cards and board labels for a kanban board."""
     columns_t = _table(conn, "columns")
     cards_t = _table(conn, "cards")
@@ -277,6 +306,14 @@ def _enrich_board_cards(conn, board_id: int) -> tuple[list[dict], list[dict], li
             c["checklist"] = card_cl_counts.get(c["id"])
             c["votes"] = card_vote_counts.get(c["id"], 0)
             c["attachment_count"] = card_att_counts.get(c["id"], 0)
+            # Card aging: mark untouched cards as stale/old to surface neglect.
+            c["aging"] = None
+            if card_aging and not c.get("completed") and c.get("updated_at"):
+                age_days = (date.today() - c["updated_at"].date()).days
+                if age_days > 14:
+                    c["aging"] = "old"
+                elif age_days > 7:
+                    c["aging"] = "stale"
 
     cols_data = []
     for col in cols:
@@ -493,6 +530,8 @@ def create_app() -> FastAPI:
 
     @app.exception_handler(AuthenticationError)
     async def on_auth_error(request: Request, _exc: AuthenticationError):
+        if _wants_json(request):
+            return JSONResponse({"ok": False, "error": "Not authenticated"}, status_code=401)
         next_path = request.url.path
         if request.url.query:
             next_path = f"{next_path}?{request.url.query}"
@@ -500,6 +539,8 @@ def create_app() -> FastAPI:
 
     @app.exception_handler(PermissionDenied)
     async def on_permission_denied(request: Request, exc: PermissionDenied):
+        if _wants_json(request):
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=403)
         return templates.TemplateResponse(request, "error.html", {"message": str(exc), "context": None}, status_code=403)
 
     # --- Auth ---
@@ -572,15 +613,17 @@ def create_app() -> FastAPI:
             return templates.TemplateResponse(request, "board_form.html", {"board": {"name": name, "description": form.get("description", "")}, "is_new": True, "error": "Name required", "context": context}, status_code=400)
         description = form.get("description", "").strip()
         bg_color = form.get("background_color", "").strip() or None
+        voting_enabled = form.get("voting_enabled") == "1"
+        card_aging_enabled = form.get("card_aging_enabled") == "1"
         with transaction(engine) as conn:
             slug = unique_slug(conn, name)
             boards_t = _table(conn, "sys_boards")
             members_t = _table(conn, "sys_board_members")
-            result = conn.execute(boards_t.insert().values(name=name, slug=slug, description=description or None, position=0, background_color=bg_color, created_by=context.user_id))
+            result = conn.execute(boards_t.insert().values(name=name, slug=slug, description=description or None, position=0, background_color=bg_color, voting_enabled=voting_enabled, card_aging_enabled=card_aging_enabled, created_by=context.user_id))
             board_id = result.inserted_primary_key[0]
             conn.execute(members_t.insert().values(board_id=board_id, user_id=context.user_id, role="owner"))
             log_audit(conn, context, "board", "created board", board_id=board_id, object_id=board_id, after={"name": name, "slug": slug})
-        return RedirectResponse(f"/boards/{slug}", status_code=303)
+        return toast_redirect(f"/boards/{slug}", "Board created")
 
     @app.get("/boards/{slug}/edit", response_class=HTMLResponse)
     def board_edit_form(request: Request, slug: str, context: CurrentContext):
@@ -596,14 +639,16 @@ def create_app() -> FastAPI:
         name = form.get("name", "").strip()
         description = form.get("description", "").strip()
         bg_color = form.get("background_color", "").strip() or None
+        voting_enabled = form.get("voting_enabled") == "1"
+        card_aging_enabled = form.get("card_aging_enabled") == "1"
         with transaction(engine) as conn:
             board = _board_with_access(conn, context, slug, min_role="owner")
             if board is None:
                 return templates.TemplateResponse(request, "error.html", {"message": "Board not found", "context": context}, status_code=404)
             boards_t = _table(conn, "sys_boards")
-            conn.execute(boards_t.update().where(boards_t.c.id == board["id"]).values(name=name, description=description or None, background_color=bg_color))
+            conn.execute(boards_t.update().where(boards_t.c.id == board["id"]).values(name=name, description=description or None, background_color=bg_color, voting_enabled=voting_enabled, card_aging_enabled=card_aging_enabled))
             log_audit(conn, context, "board", "updated board", board_id=board["id"], object_id=board["id"], after={"name": name})
-        return RedirectResponse(f"/boards/{slug}", status_code=303)
+        return toast_redirect(f"/boards/{slug}", "Board updated")
 
     @app.post("/boards/{slug}/archive")
     def board_archive(slug: str, context: CurrentContext):
@@ -615,7 +660,7 @@ def create_app() -> FastAPI:
             boards_t = _table(conn, "sys_boards")
             conn.execute(boards_t.update().where(boards_t.c.id == board["id"]).values(archived=True, archived_at=datetime.now()))
             log_audit(conn, context, "board", "archived board", board_id=board["id"], object_id=board["id"], after={"name": board["name"]})
-        return RedirectResponse("/", status_code=303)
+        return toast_redirect("/", "Board archived")
 
     @app.post("/boards/{slug}/delete")
     def board_delete(slug: str, context: CurrentContext):
@@ -649,7 +694,9 @@ def create_app() -> FastAPI:
             from openboard.core.security import require_board_access
             require_board_access(conn, context, board["id"])
 
-            cols_data, board_labels, _ = _enrich_board_cards(conn, board["id"])
+            cols_data, board_labels, _ = _enrich_board_cards(
+                conn, board["id"], card_aging=bool(board.get("card_aging_enabled"))
+            )
             board_members = _board_members(conn, board["id"])
             watching_board = is_watching_board(conn, board["id"], context.user_id)
             boards_sidebar = _user_boards(conn, context.user_id)
@@ -919,27 +966,35 @@ def create_app() -> FastAPI:
 
     @app.post("/boards/{slug}/cards/{card_id}/move")
     async def card_move(request: Request, slug: str, card_id: int, context: CurrentContext):
-        data = json.loads(await request.body())
-        new_col = int(data.get("column_id"))
-        new_pos = int(data.get("position", 0))
+        try:
+            data = json.loads(await request.body())
+        except json.JSONDecodeError:
+            return JSONResponse({"ok": False, "error": "Invalid JSON"}, status_code=400)
+        raw_col = data.get("column_id")
+        if raw_col is None:
+            return JSONResponse({"ok": False, "error": "column_id is required"}, status_code=400)
+        try:
+            new_col = int(raw_col)
+            new_pos = int(data.get("position", 0))
+        except (TypeError, ValueError):
+            return JSONResponse({"ok": False, "error": "Invalid column_id or position"}, status_code=400)
         with transaction(engine) as conn:
             board = _board_with_access(conn, context, slug, min_role="editor")
             if board is None:
-                return JSONResponse({"ok": False}, status_code=404)
+                return JSONResponse({"ok": False, "error": "Board not found"}, status_code=404)
             if _column_for_board(conn, board["id"], new_col) is None:
-                return JSONResponse({"ok": False}, status_code=404)
+                return JSONResponse({"ok": False, "error": "Column not found"}, status_code=404)
             cards_t = _table(conn, "cards")
             m = _card_for_board(conn, board["id"], card_id)
-            if m:
-                notify_card_moved(
-                    conn,
-                    card_id=card_id,
-                    actor_id=context.user_id,
-                    board_id=m["board_id"],
-                    card_title=m["title"],
-                )
-            else:
-                return JSONResponse({"ok": False}, status_code=404)
+            if m is None:
+                return JSONResponse({"ok": False, "error": "Card not found"}, status_code=404)
+            notify_card_moved(
+                conn,
+                card_id=card_id,
+                actor_id=context.user_id,
+                board_id=m["board_id"],
+                card_title=m["title"],
+            )
             columns_t = _table(conn, "columns")
             from_row = conn.execute(select(columns_t.c.name).where(columns_t.c.id == m["column_id"]).limit(1)).first()
             to_row = conn.execute(select(columns_t.c.name).where(columns_t.c.id == new_col).limit(1)).first()
@@ -1028,7 +1083,8 @@ def create_app() -> FastAPI:
             new_val = not card["completed"]
             conn.execute(cards_t.update().where(cards_t.c.id == card_id).values(completed=new_val, completed_at=utcnow() if new_val else None, completed_by=context.user_id if new_val else None))
             log_audit(conn, context, "card", "completed card" if new_val else "reopened card", board_id=board["id"], object_id=card_id, after={"title": card["title"]})
-        return RedirectResponse(f"/boards/{slug}/cards/{card_id}", status_code=303)
+        return toast_redirect(f"/boards/{slug}/cards/{card_id}",
+                              "Card completed" if new_val else "Card reopened")
 
     @app.post("/boards/{slug}/cards/{card_id}/delete")
     def card_delete(slug: str, card_id: int, context: CurrentContext):
@@ -1055,7 +1111,7 @@ def create_app() -> FastAPI:
             cards_t = _table(conn, "cards")
             conn.execute(cards_t.update().where(cards_t.c.id == card_id).values(archived=True, archived_at=utcnow()))
             log_audit(conn, context, "card", "archived card", board_id=board["id"], object_id=card_id, after={"title": card["title"]})
-        return RedirectResponse(f"/boards/{slug}", status_code=303)
+        return toast_redirect(f"/boards/{slug}", "Card archived")
 
     # --- Labels ---
 
@@ -1282,7 +1338,7 @@ def create_app() -> FastAPI:
             if existing is None:
                 conn.execute(votes_t.insert().values(card_id=card_id, user_id=context.user_id, voted_at=utcnow()))
                 log_audit(conn, context, "card", "voted", board_id=board["id"], object_id=card_id)
-        return RedirectResponse(f"/boards/{slug}/cards/{card_id}", status_code=303)
+        return toast_redirect(f"/boards/{slug}/cards/{card_id}", "Vote added")
 
     @app.post("/boards/{slug}/cards/{card_id}/unvote")
     def card_unvote(slug: str, card_id: int, context: CurrentContext):
@@ -1689,6 +1745,185 @@ def create_app() -> FastAPI:
             "context": context, "boards": boards_sidebar,
         })
 
+    def _admin_or_403(request, context):
+        if not context.is_admin:
+            return templates.TemplateResponse(request, "error.html",
+                {"message": "Admin access required", "context": context}, status_code=403)
+        return None
+
+    @app.get("/users/new", response_class=HTMLResponse)
+    def user_new_form(request: Request, context: CurrentContext):
+        err = _admin_or_403(request, context)
+        if err:
+            return err
+        with transaction(engine) as conn:
+            boards_sidebar = _user_boards(conn, context.user_id)
+        return templates.TemplateResponse(request, "user_form.html", {
+            "user": {}, "is_new": True, "context": context, "boards": boards_sidebar,
+        })
+
+    @app.post("/users/new")
+    async def user_create(request: Request, context: CurrentContext):
+        err = _admin_or_403(request, context)
+        if err:
+            return err
+        form = dict(await request.form())
+        name = form.get("name", "").strip()
+        email_addr = form.get("email", "").strip().lower()
+        password = form.get("password", "")
+        role = form.get("role", "member")
+        if role not in ("admin", "member"):
+            role = "member"
+        if not name or not email_addr or not password:
+            with transaction(engine) as conn:
+                boards_sidebar = _user_boards(conn, context.user_id)
+            return templates.TemplateResponse(request, "user_form.html", {
+                "user": {"name": name, "email": email_addr, "role": role},
+                "is_new": True, "error": "All fields are required",
+                "context": context, "boards": boards_sidebar,
+            }, status_code=400)
+        with transaction(engine) as conn:
+            if email_exists(conn, email_addr):
+                boards_sidebar = _user_boards(conn, context.user_id)
+                return templates.TemplateResponse(request, "user_form.html", {
+                    "user": {"name": name, "email": email_addr, "role": role},
+                    "is_new": True, "error": f"Email {email_addr} is already taken",
+                    "context": context, "boards": boards_sidebar,
+                }, status_code=400)
+            users_t = _table(conn, "sys_users")
+            result = conn.execute(users_t.insert().values(
+                email=email_addr, name=name,
+                password_hash=hash_password(password),
+                avatar_color=next_avatar_color(conn),
+                role=role, is_active=True,
+            ))
+            new_id = result.inserted_primary_key[0]
+            log_audit(conn, context, "user", "created user",
+                      object_id=new_id, after={"name": name, "email": email_addr, "role": role})
+        return toast_redirect("/users", f"User {name} created")
+
+    @app.get("/users/{user_id}/edit", response_class=HTMLResponse)
+    def user_edit_form(request: Request, user_id: int, context: CurrentContext):
+        err = _admin_or_403(request, context)
+        if err:
+            return err
+        with transaction(engine) as conn:
+            users_t = _table(conn, "sys_users")
+            row = conn.execute(select(users_t).where(users_t.c.id == user_id).limit(1)).first()
+            if row is None:
+                return templates.TemplateResponse(request, "error.html",
+                    {"message": "User not found", "context": context}, status_code=404)
+            boards_sidebar = _user_boards(conn, context.user_id)
+        return templates.TemplateResponse(request, "user_form.html", {
+            "user": dict(row._mapping), "is_new": False,
+            "context": context, "boards": boards_sidebar,
+        })
+
+    @app.post("/users/{user_id}/edit")
+    async def user_update(request: Request, user_id: int, context: CurrentContext):
+        err = _admin_or_403(request, context)
+        if err:
+            return err
+        form = dict(await request.form())
+        name = form.get("name", "").strip()
+        email_addr = form.get("email", "").strip().lower()
+        role = form.get("role", "member")
+        if role not in ("admin", "member"):
+            role = "member"
+        is_active = form.get("is_active") == "1"
+        if not name or not email_addr:
+            with transaction(engine) as conn:
+                users_t = _table(conn, "sys_users")
+                row = conn.execute(select(users_t).where(users_t.c.id == user_id).limit(1)).first()
+                boards_sidebar = _user_boards(conn, context.user_id)
+            user = dict(row._mapping) if row else {}
+            user.update({"name": name, "email": email_addr, "role": role, "is_active": is_active})
+            return templates.TemplateResponse(request, "user_form.html", {
+                "user": user, "is_new": False,
+                "error": "Name and email are required",
+                "context": context, "boards": boards_sidebar,
+            }, status_code=400)
+        with transaction(engine) as conn:
+            users_t = _table(conn, "sys_users")
+            row = conn.execute(select(users_t).where(users_t.c.id == user_id).limit(1)).first()
+            if row is None:
+                return templates.TemplateResponse(request, "error.html",
+                    {"message": "User not found", "context": context}, status_code=404)
+            current = dict(row._mapping)
+
+            # Guard against removing the last admin (demotion or deactivation).
+            was_admin = current["role"] == "admin" and current["is_active"]
+            losing_admin = was_admin and (role != "admin" or not is_active)
+            if losing_admin:
+                try:
+                    assert_not_last_admin(conn, user_id)
+                except PermissionDenied as exc:
+                    boards_sidebar = _user_boards(conn, context.user_id)
+                    return templates.TemplateResponse(request, "user_form.html", {
+                        "user": current, "is_new": False, "error": str(exc),
+                        "context": context, "boards": boards_sidebar,
+                    }, status_code=400)
+
+            if email_exists(conn, email_addr, exclude_id=user_id):
+                boards_sidebar = _user_boards(conn, context.user_id)
+                return templates.TemplateResponse(request, "user_form.html", {
+                    "user": current, "is_new": False,
+                    "error": f"Email {email_addr} is already taken",
+                    "context": context, "boards": boards_sidebar,
+                }, status_code=400)
+
+            conn.execute(users_t.update().where(users_t.c.id == user_id).values(
+                name=name, email=email_addr, role=role, is_active=is_active,
+            ))
+            log_audit(conn, context, "user", "updated user",
+                      object_id=user_id, after={"name": name, "email": email_addr, "role": role, "is_active": is_active})
+        return toast_redirect("/users", "User updated")
+
+    @app.post("/users/{user_id}/reset-password")
+    async def user_reset_password(request: Request, user_id: int, context: CurrentContext):
+        err = _admin_or_403(request, context)
+        if err:
+            return err
+        form = dict(await request.form())
+        password = form.get("password", "")
+        if not password:
+            return RedirectResponse(f"/users/{user_id}/edit", status_code=303)
+        with transaction(engine) as conn:
+            users_t = _table(conn, "sys_users")
+            row = conn.execute(select(users_t.c.id).where(users_t.c.id == user_id).limit(1)).first()
+            if row is None:
+                return templates.TemplateResponse(request, "error.html",
+                    {"message": "User not found", "context": context}, status_code=404)
+            conn.execute(users_t.update().where(users_t.c.id == user_id).values(
+                password_hash=hash_password(password),
+            ))
+            log_audit(conn, context, "user", "reset password", object_id=user_id)
+        return toast_redirect(f"/users/{user_id}/edit", "Password reset")
+
+    @app.post("/users/{user_id}/deactivate")
+    def user_deactivate(user_id: int, context: CurrentContext):
+        if not context.is_admin:
+            return RedirectResponse("/users", status_code=303)
+        with transaction(engine) as conn:
+            users_t = _table(conn, "sys_users")
+            try:
+                assert_not_last_admin(conn, user_id)
+            except PermissionDenied:
+                return RedirectResponse("/users", status_code=303)
+            conn.execute(users_t.update().where(users_t.c.id == user_id).values(is_active=False))
+            log_audit(conn, context, "user", "deactivated user", object_id=user_id)
+        return RedirectResponse("/users", status_code=303)
+
+    @app.post("/users/{user_id}/activate")
+    def user_activate(user_id: int, context: CurrentContext):
+        if not context.is_admin:
+            return RedirectResponse("/users", status_code=303)
+        with transaction(engine) as conn:
+            users_t = _table(conn, "sys_users")
+            conn.execute(users_t.update().where(users_t.c.id == user_id).values(is_active=True))
+            log_audit(conn, context, "user", "activated user", object_id=user_id)
+        return RedirectResponse("/users", status_code=303)
+
     @app.get("/archive", response_class=HTMLResponse)
     def archive_page(request: Request, context: CurrentContext):
         with transaction(engine) as conn:
@@ -1712,22 +1947,183 @@ def create_app() -> FastAPI:
                 ).order_by(cards_t.c.archived_at.desc()).limit(50)
             ).all() if board_ids else []
 
+            # Archived columns with their board name for context.
+            archived_columns = []
+            if board_ids:
+                rows = conn.execute(
+                    select(columns_t, boards_t.c.name.label("board_name"))
+                    .select_from(columns_t.join(boards_t, columns_t.c.board_id == boards_t.c.id))
+                    .where(and_(columns_t.c.board_id.in_(board_ids), columns_t.c.archived == True))  # noqa: E712
+                    .order_by(columns_t.c.archived_at.desc()).limit(50)
+                ).all()
+                archived_columns = [dict(r._mapping) for r in rows]
+
+            restore_ids = _restore_board_ids(conn, context.user_id, context.is_admin)
             boards_sidebar = _user_boards(conn, context.user_id)
         return templates.TemplateResponse(request, "archive.html", {
-            "archived_boards": [dict(b._mapping) for b in archived_boards],
-            "archived_cards": [dict(c._mapping) for c in archived_cards],
+            "archived_boards": [
+                {**dict(b._mapping), "can_restore": b._mapping["id"] in restore_ids}
+                for b in archived_boards
+            ],
+            "archived_cards": [
+                {**dict(c._mapping), "can_restore": c._mapping["board_id"] in restore_ids}
+                for c in archived_cards
+            ],
+            "archived_columns": [
+                {**col, "can_restore": col["board_id"] in restore_ids}
+                for col in archived_columns
+            ],
             "context": context, "boards": boards_sidebar,
         })
 
-    @app.get("/profile", response_class=HTMLResponse)
-    def profile_page(request: Request, context: CurrentContext):
+    def _restore_or_404(request, context):
+        return templates.TemplateResponse(request, "error.html",
+            {"message": "Item not found or you don't have permission to restore it",
+             "context": context}, status_code=404)
+
+    @app.post("/archive/boards/{board_id}/restore")
+    def archive_restore_board(request: Request, board_id: int, context: CurrentContext):
         with transaction(engine) as conn:
+            boards_t = _table(conn, "sys_boards")
+            row = conn.execute(select(boards_t).where(boards_t.c.id == board_id).limit(1)).first()
+            if row is None:
+                return _restore_or_404(request, context)
+            require_board_access(conn, context, board_id, min_role="owner")
+            conn.execute(boards_t.update().where(boards_t.c.id == board_id).values(
+                archived=False, archived_at=None))
+            log_audit(conn, context, "board", "restored board",
+                      board_id=board_id, object_id=board_id, after={"name": row._mapping["name"]})
+        return toast_redirect("/archive", "Board restored")
+
+    @app.post("/archive/columns/{column_id}/restore")
+    def archive_restore_column(request: Request, column_id: int, context: CurrentContext):
+        with transaction(engine) as conn:
+            columns_t = _table(conn, "columns")
+            row = conn.execute(select(columns_t).where(columns_t.c.id == column_id).limit(1)).first()
+            if row is None:
+                return _restore_or_404(request, context)
+            board_id = row._mapping["board_id"]
+            require_board_access(conn, context, board_id, min_role="owner")
+            conn.execute(columns_t.update().where(columns_t.c.id == column_id).values(
+                archived=False, archived_at=None))
+            log_audit(conn, context, "column", "restored column",
+                      board_id=board_id, object_id=column_id, after={"name": row._mapping["name"]})
+        return toast_redirect("/archive", "Column restored")
+
+    @app.post("/archive/cards/{card_id}/restore")
+    def archive_restore_card(request: Request, card_id: int, context: CurrentContext):
+        with transaction(engine) as conn:
+            cards_t = _table(conn, "cards")
+            row = conn.execute(select(cards_t).where(cards_t.c.id == card_id).limit(1)).first()
+            if row is None:
+                return _restore_or_404(request, context)
+            board_id = row._mapping["board_id"]
+            require_board_access(conn, context, board_id, min_role="owner")
+            conn.execute(cards_t.update().where(cards_t.c.id == card_id).values(
+                archived=False, archived_at=None))
+            log_audit(conn, context, "card", "restored card",
+                      board_id=board_id, object_id=card_id, after={"title": row._mapping["title"]})
+        return toast_redirect("/archive", "Card restored")
+
+    @app.get("/profile", response_class=HTMLResponse)
+    def profile_page(request: Request, context: CurrentContext,
+                     profile_error: str | None = None,
+                     password_error: str | None = None,
+                     password_changed: bool = False):
+        with transaction(engine) as conn:
+            users_t = _table(conn, "sys_users")
+            row = conn.execute(select(users_t).where(users_t.c.id == context.user_id).limit(1)).first()
             boards_sidebar = _user_boards(conn, context.user_id)
-        return templates.TemplateResponse(request, "stub.html", {
-            "title": "Profile", "icon": "user-circle",
-            "description": f"Logged in as {context.user_name} ({context.user_email}). Profile editing coming in Phase 9.",
+        return templates.TemplateResponse(request, "profile.html", {
+            "user": dict(row._mapping) if row else {},
+            "profile_error": profile_error,
+            "password_error": password_error,
+            "password_changed": password_changed,
             "context": context, "boards": boards_sidebar,
         })
+
+    @app.post("/profile")
+    async def profile_update(request: Request, context: CurrentContext):
+        form = dict(await request.form())
+        name = form.get("name", "").strip()
+        email_addr = form.get("email", "").strip().lower()
+        avatar_color = form.get("avatar_color", "").strip() or "#F59E0B"
+        bio = form.get("bio", "").strip() or None
+        if not name or not email_addr:
+            with transaction(engine) as conn:
+                users_t = _table(conn, "sys_users")
+                row = conn.execute(select(users_t).where(users_t.c.id == context.user_id).limit(1)).first()
+                boards_sidebar = _user_boards(conn, context.user_id)
+            user = dict(row._mapping) if row else {}
+            user.update({"name": name, "email": email_addr, "avatar_color": avatar_color, "bio": bio})
+            return templates.TemplateResponse(request, "profile.html", {
+                "user": user,
+                "profile_error": "Name and email are required",
+                "context": context, "boards": boards_sidebar,
+            }, status_code=400)
+        with transaction(engine) as conn:
+            if email_exists(conn, email_addr, exclude_id=context.user_id):
+                users_t = _table(conn, "sys_users")
+                row = conn.execute(select(users_t).where(users_t.c.id == context.user_id).limit(1)).first()
+                boards_sidebar = _user_boards(conn, context.user_id)
+                user = dict(row._mapping) if row else {}
+                user.update({"name": name, "email": email_addr, "avatar_color": avatar_color, "bio": bio})
+                return templates.TemplateResponse(request, "profile.html", {
+                    "user": user,
+                    "profile_error": f"Email {email_addr} is already taken",
+                    "context": context, "boards": boards_sidebar,
+                }, status_code=400)
+            users_t = _table(conn, "sys_users")
+            conn.execute(users_t.update().where(users_t.c.id == context.user_id).values(
+                name=name, email=email_addr, avatar_color=avatar_color, bio=bio,
+            ))
+            log_audit(conn, context, "user", "updated profile",
+                      object_id=context.user_id,
+                      after={"name": name, "email": email_addr, "avatar_color": avatar_color})
+        return toast_redirect("/profile", "Profile saved")
+
+    @app.post("/profile/password")
+    async def profile_password(request: Request, context: CurrentContext):
+        form = dict(await request.form())
+        current_password = form.get("current_password", "")
+        new_password = form.get("new_password", "")
+        with transaction(engine) as conn:
+            users_t = _table(conn, "sys_users")
+            row = conn.execute(select(users_t).where(users_t.c.id == context.user_id).limit(1)).first()
+            user_data = dict(row._mapping) if row else {}
+            boards_sidebar = _user_boards(conn, context.user_id)
+            if not verify_password(current_password, user_data.get("password_hash")):
+                return templates.TemplateResponse(request, "profile.html", {
+                    "user": user_data, "password_error": "Current password is incorrect",
+                    "context": context, "boards": boards_sidebar,
+                }, status_code=400)
+            if not new_password:
+                return templates.TemplateResponse(request, "profile.html", {
+                    "user": user_data, "password_error": "New password cannot be empty",
+                    "context": context, "boards": boards_sidebar,
+                }, status_code=400)
+            conn.execute(users_t.update().where(users_t.c.id == context.user_id).values(
+                password_hash=hash_password(new_password),
+            ))
+            log_audit(conn, context, "user", "changed password", object_id=context.user_id)
+        return templates.TemplateResponse(request, "profile.html", {
+            "user": user_data, "password_changed": True,
+            "context": context, "boards": boards_sidebar,
+        })
+
+    @app.post("/profile/preferences")
+    async def profile_preferences(request: Request, context: CurrentContext):
+        form = dict(await request.form())
+        email_notifications = form.get("email_notifications") == "1"
+        with transaction(engine) as conn:
+            users_t = _table(conn, "sys_users")
+            conn.execute(users_t.update().where(users_t.c.id == context.user_id).values(
+                email_notifications=email_notifications,
+            ))
+            log_audit(conn, context, "user", "updated preferences",
+                      object_id=context.user_id,
+                      after={"email_notifications": email_notifications})
+        return toast_redirect("/profile", "Preferences saved")
 
 
     return app

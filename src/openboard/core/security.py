@@ -1,10 +1,16 @@
 from __future__ import annotations
 
 import bcrypt
-from sqlalchemy import and_, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.engine import Connection
 
 from openboard.core.context import RequestContext
+
+# Avatar palette — assigned round-robin to new users.
+AVATAR_COLORS = [
+    "#F59E0B", "#3B82F6", "#10B981", "#8B5CF6",
+    "#EC4899", "#EF4444", "#14B8A6", "#F97316",
+]
 
 
 class PermissionDenied(RuntimeError):
@@ -102,3 +108,46 @@ def require_board_access(
         raise PermissionDenied(f"Requires {min_role} access")
 
     return role
+
+
+def next_avatar_color(connection: Connection) -> str:
+    """Return the next avatar color in the round-robin palette."""
+    users = _table(connection, "sys_users")
+    count = connection.execute(select(func.count()).select_from(users)).scalar() or 0
+    return AVATAR_COLORS[count % len(AVATAR_COLORS)]
+
+
+def email_exists(connection: Connection, email: str, exclude_id: int | None = None) -> bool:
+    """Check if an email is already taken (optionally excluding a user)."""
+    users = _table(connection, "sys_users")
+    q = select(users.c.id).where(users.c.email == email)
+    if exclude_id is not None:
+        q = q.where(users.c.id != exclude_id)
+    return connection.execute(q.limit(1)).first() is not None
+
+
+def active_admin_count(connection: Connection) -> int:
+    """Count active admins — used to guard against demoting/deactivating the last one."""
+    users = _table(connection, "sys_users")
+    return connection.execute(
+        select(func.count()).select_from(users).where(
+            and_(users.c.role == "admin", users.c.is_active == True)  # noqa: E712
+        )
+    ).scalar() or 0
+
+
+def assert_not_last_admin(connection: Connection, user_id: int) -> None:
+    """Raise PermissionDenied if `user_id` is the last active admin.
+
+    Called before demoting or deactivating a user to ensure at least one
+    active admin always remains.
+    """
+    users = _table(connection, "sys_users")
+    row = connection.execute(
+        select(users.c.role, users.c.is_active).where(users.c.id == user_id).limit(1)
+    ).first()
+    if row is None:
+        return
+    role, is_active = row._mapping["role"], row._mapping["is_active"]
+    if role == "admin" and is_active and active_admin_count(connection) <= 1:
+        raise PermissionDenied("Cannot remove the last active admin")
