@@ -3,10 +3,10 @@
     <svg class="w-8 h-8 text-accent" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
       <path stroke-linecap="round" stroke-linejoin="round" d="M3.75 6A2.25 2.25 0 016 3.75h2.25A2.25 2.25 0 0110.5 6v2.25a2.25 2.25 0 01-2.25 2.25H6a2.25 2.25 0 01-2.25-2.25V6zM3.75 15.75A2.25 2.25 0 016 13.5h2.25a2.25 2.25 0 012.25 2.25V18a2.25 2.25 0 01-2.25 2.25H6a2.25 2.25 0 01-2.25-2.25v-2.25zM13.5 6a2.25 2.25 0 012.25-2.25H18A2.25 2.25 0 0120.25 6v2.25A2.25 2.25 0 0118 10.5h-2.25a2.25 2.25 0 01-2.25-2.25V6zM13.5 15.75a2.25 2.25 0 012.25-2.25H18a2.25 2.25 0 012.25 2.25V18A2.25 2.25 0 0118 20.25h-2.25A2.25 2.25 0 0113.5 18v-2.25z"/>
     </svg>
-    <span class="text-lg font-semibold tracking-tight">Open Board</span>
+    <span class="text-lg font-semibold tracking-tight">{{ _('Open Board') }}</span>
   </a>
   {% if show_close %}
-  <button type="button" @click="menuOpen = false" class="p-1.5 rounded-lg hover:bg-white/10 text-white/70 hover:text-white transition-colors" aria-label="Close menu">
+  <button type="button" @click="menuOpen = false" class="p-1.5 rounded-lg hover:bg-white/10 text-white/70 hover:text-white transition-colors" aria-label="{{ _('Close menu') }}">
     <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
   </button>
   {% endif %}
@@ -15,27 +15,27 @@
 <nav class="flex-1 px-3 py-4 space-y-1 overflow-y-auto scrollbar-dark text-sm min-h-0">
   <a href="/" @click="menuOpen = false" class="flex items-center gap-3 px-3 py-2 rounded-lg hover:bg-white/10 transition-colors {{ 'bg-white/15 font-medium' if active_section == 'dashboard' }}">
     <svg class="w-5 h-5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5"><path stroke-linecap="round" stroke-linejoin="round" d="M2.25 12l8.954-8.955c.44-.439 1.152-.439 1.591 0L21.75 12M4.5 9.75v10.5a.75.75 0 00.75.75h4.5a.75.75 0 00.75-.75V15a.75.75 0 01.75-.75h3a.75.75 0 01.75.75v5.25a.75.75 0 00.75.75h4.5a.75.75 0 00.75-.75V9.75M8.25 21h8.25"/></svg>
-    <span>Dashboard</span>
+    <span>{{ _('Dashboard') }}</span>
   </a>
   <a href="/notifications" @click="menuOpen = false" class="flex items-center gap-3 px-3 py-2 rounded-lg hover:bg-white/10 transition-colors">
     <svg class="w-5 h-5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5"><path stroke-linecap="round" stroke-linejoin="round" d="M14.857 17.082a23.848 23.848 0 005.454-1.31A8.967 8.967 0 0118 9.75v-.7V9A6 6 0 006 9v.75a8.967 8.967 0 01-2.312 6.022c1.733.64 3.56 1.085 5.455 1.31m5.714 0a24.255 24.255 0 01-5.714 0m5.714 0a3 3 0 11-5.714 0"/></svg>
-    <span>Notifications</span>
+    <span>{{ _('Notifications') }}</span>
   </a>
   <a href="/activity" @click="menuOpen = false" class="flex items-center gap-3 px-3 py-2 rounded-lg hover:bg-white/10 transition-colors">
     <svg class="w-5 h-5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5"><path stroke-linecap="round" stroke-linejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
-    <span>Activity</span>
+    <span>{{ _('Activity') }}</span>
   </a>
   <a href="/stats" @click="menuOpen = false" class="flex items-center gap-3 px-3 py-2 rounded-lg hover:bg-white/10 transition-colors">
     <svg class="w-5 h-5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5"><path stroke-linecap="round" stroke-linejoin="round" d="M3 13.125C3 12.504 3.504 12 4.125 12h2.25c.621 0 1.125.504 1.125 1.125v6.75C7.5 20.496 6.996 21 6.375 21h-2.25A1.125 1.125 0 013 19.875v-6.75zM9.75 8.625C9.75 8.004 10.254 7.5 10.875 7.5h2.25c.621 0 1.125.504 1.125 1.125v11.25c0 .621-.504 1.125-1.125 1.125h-2.25a1.125 1.125 0 01-1.125-1.125V8.625zM16.5 4.125c0-.621.504-1.125 1.125-1.125h2.25C20.496 3 21 3.504 21 4.125v15.75c0 .621-.504 1.125-1.125 1.125h-2.25a1.125 1.125 0 01-1.125-1.125V4.125z"/></svg>
-    <span>Statistics</span>
+    <span>{{ _('Statistics') }}</span>
   </a>
   <a href="/templates" @click="menuOpen = false" class="flex items-center gap-3 px-3 py-2 rounded-lg hover:bg-white/10 transition-colors {{ 'bg-white/15 font-medium' if active_section == 'templates' }}">
     <svg class="w-5 h-5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5"><path stroke-linecap="round" stroke-linejoin="round" d="M19.5 14.25v-2.625a3.375 3.375 0 00-3.375-3.375h-1.5A1.125 1.125 0 0113.5 7.125v-1.5a3.375 3.375 0 00-3.375-3.375H8.25m0 12.75h7.5m-7.5 3H12M10.5 2.25H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 00-9-9z"/></svg>
-    <span>Templates</span>
+    <span>{{ _('Templates') }}</span>
   </a>
 
   {% if boards %}
-  <div class="pt-3 pb-1 px-3 text-xs uppercase tracking-wider text-white/40 font-medium">My Boards</div>
+  <div class="pt-3 pb-1 px-3 text-xs uppercase tracking-wider text-white/40 font-medium">{{ _('My Boards') }}</div>
   {% for board in boards %}
   <a href="/boards/{{ board.slug }}" @click="menuOpen = false" class="flex items-center gap-3 px-3 py-2 rounded-lg hover:bg-white/10 transition-colors {{ 'bg-white/15 font-medium' if active_board == board.id }}">
     <svg class="w-4 h-4 shrink-0 opacity-70" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5"><rect x="3" y="3" width="5" height="18" rx="1"/><rect x="9.5" y="3" width="5" height="12" rx="1"/><rect x="16" y="3" width="5" height="15" rx="1"/></svg>
@@ -45,16 +45,16 @@
   {% endif %}
 
   {% if context and context.is_admin %}
-  <div class="pt-3 pb-1 px-3 text-xs uppercase tracking-wider text-white/40 font-medium">Admin</div>
+  <div class="pt-3 pb-1 px-3 text-xs uppercase tracking-wider text-white/40 font-medium">{{ _('Admin') }}</div>
   <a href="/users" @click="menuOpen = false" class="flex items-center gap-3 px-3 py-2 rounded-lg hover:bg-white/10 transition-colors">
     <svg class="w-4 h-4 shrink-0 opacity-70" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5"><path stroke-linecap="round" stroke-linejoin="round" d="M15 19.128a9.38 9.38 0 002.625.372 9.337 9.337 0 004.121-.952 4.125 4.125 0 00-7.533-2.493M15 19.128v-.003c0-1.113-.285-2.16-.786-3.07M15 19.128v.106A12.318 12.318 0 018.624 21c-2.331 0-4.512-.645-6.374-1.766l-.001-.109a6.375 6.375 0 0111.964-3.07M12 6.375a3.375 3.375 0 11-6.75 0 3.375 3.375 0 016.75 0zm8.25 2.25a2.625 2.625 0 11-5.25 0 2.625 2.625 0 015.25 0z"/></svg>
-    <span>Users</span>
+    <span>{{ _('Users') }}</span>
   </a>
   {% endif %}
 
   <a href="/archive" @click="menuOpen = false" class="flex items-center gap-3 px-3 py-2 rounded-lg hover:bg-white/10 transition-colors">
     <svg class="w-4 h-4 shrink-0 opacity-70" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5"><path stroke-linecap="round" stroke-linejoin="round" d="M20.25 7.5l-.625 10.632a2.25 2.25 0 01-2.247 2.118H6.622a2.25 2.25 0 01-2.247-2.118L3.75 7.5M10 11.25h4M3.375 7.5h17.25c.621 0 1.125-.504 1.125-1.125v-1.5c0-.621-.504-1.125-1.125-1.125H3.375c-.621 0-1.125.504-1.125 1.125v1.5c0 .621.504 1.125 1.125 1.125z"/></svg>
-    <span>Archive</span>
+    <span>{{ _('Archive') }}</span>
   </a>
 </nav>
 
@@ -64,14 +64,14 @@
     <a href="/profile" @click="menuOpen = false"
        class="w-9 h-9 rounded-full flex items-center justify-center font-semibold text-sm shrink-0 text-primary-dark {{ 'ring-2 ring-white/60' if active_section == 'profile' }}"
        style="background-color: {{ context.avatar_color }}"
-       title="Profile">
+       title="{{ _('Profile') }}">
       {{ (context.user_name or context.user_email or '?')[0] }}
     </a>
     <a href="/profile" @click="menuOpen = false" class="flex-1 min-w-0 hover:text-white transition-colors">
       <div class="text-sm font-medium truncate">{{ context.user_name or context.user_email }}</div>
     </a>
     <form method="post" action="/logout">
-      <button type="submit" class="text-white/50 hover:text-white transition-colors" title="Logout">
+      <button type="submit" class="text-white/50 hover:text-white transition-colors" title="{{ _('Logout') }}">
         <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5"><path stroke-linecap="round" stroke-linejoin="round" d="M15.75 9V5.25A2.25 2.25 0 0013.5 3h-6a2.25 2.25 0 00-2.25 2.25v13.5A2.25 2.25 0 007.5 21h6a2.25 2.25 0 002.25-2.25V15M12 9l3 3m0 0l-3 3m3-3H2.25"/></svg>
       </button>
     </form>

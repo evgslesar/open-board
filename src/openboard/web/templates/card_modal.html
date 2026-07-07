@@ -7,12 +7,12 @@
   <div class="flex items-center justify-between mb-4">
     <div class="flex items-center gap-3">
       <span class="text-sm text-slate-400">{{ card.column_name }}</span>
-      {% if card.priority == 4 %}<span class="px-2 py-0.5 rounded-full text-xs bg-rose-100 text-rose-700 font-medium">Urgent</span>
-      {% elif card.priority == 3 %}<span class="px-2 py-0.5 rounded-full text-xs bg-orange-100 text-orange-700 font-medium">High</span>
-      {% elif card.priority == 2 %}<span class="px-2 py-0.5 rounded-full text-xs bg-yellow-100 text-yellow-700 font-medium">Medium</span>
-      {% elif card.priority == 1 %}<span class="px-2 py-0.5 rounded-full text-xs bg-blue-100 text-blue-700 font-medium">Low</span>
+      {% if card.priority == 4 %}<span class="px-2 py-0.5 rounded-full text-xs bg-rose-100 text-rose-700 font-medium">{{ _('Urgent') }}</span>
+      {% elif card.priority == 3 %}<span class="px-2 py-0.5 rounded-full text-xs bg-orange-100 text-orange-700 font-medium">{{ _('High') }}</span>
+      {% elif card.priority == 2 %}<span class="px-2 py-0.5 rounded-full text-xs bg-yellow-100 text-yellow-700 font-medium">{{ _('Medium') }}</span>
+      {% elif card.priority == 1 %}<span class="px-2 py-0.5 rounded-full text-xs bg-blue-100 text-blue-700 font-medium">{{ _('Low') }}</span>
       {% endif %}
-      {% if card.completed %}<span class="px-2 py-0.5 rounded-full text-xs bg-emerald-100 text-emerald-700 font-medium">Done</span>{% endif %}
+      {% if card.completed %}<span class="px-2 py-0.5 rounded-full text-xs bg-emerald-100 text-emerald-700 font-medium">{{ _('Done') }}</span>{% endif %}
     </div>
     <a href="/boards/{{ slug }}" class="text-slate-400 hover:text-slate-600">
       <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
@@ -35,14 +35,14 @@
 
       {# Description #}
       <div>
-        <h3 class="text-sm font-semibold text-slate-500 mb-2">Description</h3>
+        <h3 class="text-sm font-semibold text-slate-500 mb-2">{{ _('Description') }}</h3>
         <div x-show="!editDesc">
           {% if card.description %}
           <p class="text-sm text-slate-600 whitespace-pre-wrap">{{ card.description }}</p>
           {% else %}
-          <p class="text-sm text-slate-400 italic">No description</p>
+          <p class="text-sm text-slate-400 italic">{{ _('No description') }}</p>
           {% endif %}
-          <button @click="editDesc = true" class="mt-2 text-xs text-primary hover:text-primary-dark">Edit</button>
+          <button @click="editDesc = true" class="mt-2 text-xs text-primary hover:text-primary-dark">{{ _('Edit') }}</button>
         </div>
         <div x-show="editDesc" x-cloak>
           <form method="post" action="/boards/{{ slug }}/cards/{{ card.id }}/edit" class="space-y-2">
@@ -50,8 +50,8 @@
             <textarea name="description" rows="4"
                       class="w-full px-3 py-2 text-sm border border-surface-border rounded-lg focus:outline-none focus:border-primary resize-none">{{ card.description or '' }}</textarea>
             <div class="flex gap-2">
-              <button type="submit" class="px-3 py-1.5 bg-primary text-white text-sm font-medium rounded-lg">Save</button>
-              <button type="button" @click="editDesc = false" class="px-3 py-1.5 text-sm text-slate-400">Cancel</button>
+              <button type="submit" class="px-3 py-1.5 bg-primary text-white text-sm font-medium rounded-lg">{{ _('Save') }}</button>
+              <button type="button" @click="editDesc = false" class="px-3 py-1.5 text-sm text-slate-400">{{ _('Cancel') }}</button>
             </div>
           </form>
         </div>
@@ -59,7 +59,7 @@
 
       {# Labels #}
       <div>
-        <h3 class="text-sm font-semibold text-slate-500 mb-2">Labels</h3>
+        <h3 class="text-sm font-semibold text-slate-500 mb-2">{{ _('Labels') }}</h3>
         <div x-show="!editLabels">
           <div class="flex flex-wrap gap-1.5">
             {% for label in all_labels %}
@@ -67,9 +67,9 @@
             <span class="px-2.5 py-1 rounded-full text-xs font-medium text-white" style="background-color: {{ label.color }}">{{ label.name }}</span>
             {% endif %}
             {% endfor %}
-            {% if not card_label_ids %}<span class="text-sm text-slate-400 italic">No labels</span>{% endif %}
+            {% if not card_label_ids %}<span class="text-sm text-slate-400 italic">{{ _('No labels') }}</span>{% endif %}
           </div>
-          <button @click="editLabels = true" class="mt-2 text-xs text-primary hover:text-primary-dark">Edit labels</button>
+          <button @click="editLabels = true" class="mt-2 text-xs text-primary hover:text-primary-dark">{{ _('Edit labels') }}</button>
         </div>
         <div x-show="editLabels" x-cloak>
           <form method="post" action="/boards/{{ slug }}/cards/{{ card.id }}/labels" class="space-y-2">
@@ -83,8 +83,8 @@
               {% endfor %}
             </div>
             <div class="flex gap-2">
-              <button type="submit" class="px-3 py-1.5 bg-primary text-white text-sm font-medium rounded-lg">Save</button>
-              <button type="button" @click="editLabels = false" class="px-3 py-1.5 text-sm text-slate-400">Cancel</button>
+              <button type="submit" class="px-3 py-1.5 bg-primary text-white text-sm font-medium rounded-lg">{{ _('Save') }}</button>
+              <button type="button" @click="editLabels = false" class="px-3 py-1.5 text-sm text-slate-400">{{ _('Cancel') }}</button>
             </div>
           </form>
         </div>
@@ -93,22 +93,22 @@
       {# Voting #}
       {% if voting_enabled %}
       <div>
-        <h3 class="text-sm font-semibold text-slate-500 mb-2">Voting</h3>
+        <h3 class="text-sm font-semibold text-slate-500 mb-2">{{ _('Voting') }}</h3>
         <div class="flex items-center gap-3">
           <span class="text-2xl font-semibold text-slate-700 num">{{ vote_count }}</span>
-          <span class="text-sm text-slate-400">votes</span>
+          <span class="text-sm text-slate-400">{{ _('votes') }}</span>
           {% if has_voted %}
           <form method="post" action="/boards/{{ slug }}/cards/{{ card.id }}/unvote" class="inline">
             <button type="submit" class="inline-flex items-center gap-1.5 px-3 py-1 bg-primary/10 text-primary text-sm font-medium rounded-lg hover:bg-primary/20">
               <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M6.633 10.5c.806 0 1.533-.446 2.031-1.08a9.041 9.041 0 012.861-2.4c.723-.384 1.35-.956 1.653-1.715a4.498 4.498 0 00.322-1.672V2.75A.75.75 0 0114.25 2a2.25 2.25 0 012.25 2.25c0 1.152-.26 2.243-.723 3.218-.266.558.107 1.282.725 1.282h3.126c1.026 0 1.945.694 2.054 1.715.045.422.068.85.068 1.285a11.95 11.95 0 01-2.649 7.521c-.388.482-.987.729-1.605.729H13.48c-.483 0-.964-.078-1.423-.23l-3.114-1.04a4.501 4.501 0 00-1.423-.23H5.904M14.25 9h2.25M5.904 18.75c.083.205.173.405.27.602.197.4-.078.898-.523.898h-.908c-.889 0-1.713-.518-1.972-1.368a12 12 0 01-.521-3.507c0-1.553.295-3.036.831-4.398C3.387 10.203 4.167 9.75 5 9.75h1.053c.472 0 .745.556.5.96a8.958 8.958 0 00-1.302 4.665c0 1.194.232 2.333.654 3.375z"/></svg>
-              Voted
+              {{ _('Voted') }}
             </button>
           </form>
           {% else %}
           <form method="post" action="/boards/{{ slug }}/cards/{{ card.id }}/vote" class="inline">
             <button type="submit" class="inline-flex items-center gap-1.5 px-3 py-1 bg-slate-100 text-slate-600 text-sm font-medium rounded-lg hover:bg-slate-200">
               <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M6.633 10.5c.806 0 1.533-.446 2.031-1.08a9.041 9.041 0 012.861-2.4c.723-.384 1.35-.956 1.653-1.715a4.498 4.498 0 00.322-1.672V2.75A.75.75 0 0114.25 2a2.25 2.25 0 012.25 2.25c0 1.152-.26 2.243-.723 3.218-.266.558.107 1.282.725 1.282h3.126c1.026 0 1.945.694 2.054 1.715.045.422.068.85.068 1.285a11.95 11.95 0 01-2.649 7.521c-.388.482-.987.729-1.605.729H13.48c-.483 0-.964-.078-1.423-.23l-3.114-1.04a4.501 4.501 0 00-1.423-.23H5.904M14.25 9h2.25M5.904 18.75c.083.205.173.405.27.602.197.4-.078.898-.523.898h-.908c-.889 0-1.713-.518-1.972-1.368a12 12 0 01-.521-3.507c0-1.553.295-3.036.831-4.398C3.387 10.203 4.167 9.75 5 9.75h1.053c.472 0 .745.556.5.96a8.958 8.958 0 00-1.302 4.665c0 1.194.232 2.333.654 3.375z"/></svg>
-              Vote
+              {{ _('Vote') }}
             </button>
           </form>
           {% endif %}
@@ -123,8 +123,8 @@
           <div class="flex items-center justify-between mb-2">
             <h3 class="text-sm font-semibold text-slate-500">{{ cl.title }} <span class="text-slate-400 font-normal num">({{ cl.progress }})</span></h3>
             <form method="post" action="/boards/{{ slug }}/checklists/{{ cl.id }}/delete" class="inline"
-                  onsubmit="return confirm('Delete this checklist?')">
-              <button type="submit" class="text-xs text-slate-300 hover:text-rose-500">Delete</button>
+                  onsubmit="return confirm('{{ _('Delete this checklist?') }}')">
+              <button type="submit" class="text-xs text-slate-300 hover:text-rose-500">{{ _('Delete') }}</button>
             </form>
           </div>
           {# Progress bar #}
@@ -155,23 +155,23 @@
           </div>
           {# Add item #}
           <form method="post" action="/boards/{{ slug }}/checklists/{{ cl.id }}/items" class="mt-2 flex gap-2">
-            <input type="text" name="text" placeholder="Add an item..."
+            <input type="text" name="text" placeholder="{{ _('Add an item...') }}"
                    class="flex-1 px-3 py-1.5 text-sm border border-surface-border rounded-lg focus:outline-none focus:border-primary">
-            <button type="submit" class="px-3 py-1.5 bg-slate-100 text-sm font-medium rounded-lg hover:bg-slate-200">Add</button>
+            <button type="submit" class="px-3 py-1.5 bg-slate-100 text-sm font-medium rounded-lg hover:bg-slate-200">{{ _('Add') }}</button>
           </form>
         </div>
         {% endfor %}
         {# Add checklist #}
         <form method="post" action="/boards/{{ slug }}/cards/{{ card.id }}/checklists" class="inline">
-          <input type="text" name="title" placeholder="New checklist name..." value="Checklist"
+          <input type="text" name="title" placeholder="{{ _('New checklist name...') }}" value="{{ _('Checklist') }}"
                  class="px-3 py-1.5 text-sm border border-surface-border rounded-lg focus:outline-none focus:border-primary">
-          <button type="submit" class="px-3 py-1.5 text-sm text-slate-500 hover:text-primary">+ Add Checklist</button>
+          <button type="submit" class="px-3 py-1.5 text-sm text-slate-500 hover:text-primary">{{ _('+ Add Checklist') }}</button>
         </form>
       </div>
 
       {# Attachments #}
       <div>
-        <h3 class="text-sm font-semibold text-slate-500 mb-2">Attachments</h3>
+        <h3 class="text-sm font-semibold text-slate-500 mb-2">{{ _('Attachments') }}</h3>
         <div class="space-y-2 mb-3">
           {% for att in attachments %}
           <div class="flex items-center gap-3 bg-surface-card border border-surface-border rounded-lg p-2.5 group">
@@ -189,12 +189,12 @@
             <div class="flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
               {% if att.is_image and card.cover_attachment_id != att.id %}
               <form method="post" action="/boards/{{ slug }}/cards/{{ card.id }}/attachments/{{ att.id }}/cover">
-                <button type="submit" class="text-xs text-slate-400 hover:text-primary px-1.5 py-0.5">Cover</button>
+                <button type="submit" class="text-xs text-slate-400 hover:text-primary px-1.5 py-0.5">{{ _('Cover') }}</button>
               </form>
               {% endif %}
               <form method="post" action="/boards/{{ slug }}/attachments/{{ att.id }}/delete"
-                    onsubmit="return confirm('Delete attachment?')">
-                <button type="submit" class="text-xs text-slate-300 hover:text-rose-500 px-1.5 py-0.5">Delete</button>
+                    onsubmit="return confirm('{{ _('Delete attachment?') }}')">
+                <button type="submit" class="text-xs text-slate-300 hover:text-rose-500 px-1.5 py-0.5">{{ _('Delete') }}</button>
               </form>
             </div>
           </div>
@@ -204,7 +204,7 @@
         <form method="post" action="/boards/{{ slug }}/cards/{{ card.id }}/attachments" enctype="multipart/form-data" class="inline">
           <label class="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 text-sm font-medium rounded-lg hover:bg-slate-200 cursor-pointer transition-colors">
             <svg class="w-4 h-4 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M18.375 12.739l-7.693 7.693a4.5 4.5 0 01-6.364-6.364l10.94-10.94A3 3 0 1119.5 7.372L8.552 18.32m.009-.01l-.01.01m5.699-9.941l-7.81 7.81a1.5 1.5 0 002.112 2.13"/></svg>
-            <span>Attach file</span>
+            <span>{{ _('Attach file') }}</span>
             <input type="file" name="file" class="hidden" onchange="if(this.files.length) this.form.submit()">
           </label>
         </form>
@@ -212,7 +212,7 @@
 
       {# Comments #}
       <div>
-        <h3 class="text-sm font-semibold text-slate-500 mb-2">Comments</h3>
+        <h3 class="text-sm font-semibold text-slate-500 mb-2">{{ _('Comments') }}</h3>
         <div class="space-y-3 mb-3">
           {% for comment in comments %}
           <div class="bg-surface-card border border-surface-border rounded-lg p-3">
@@ -226,8 +226,8 @@
             <p class="text-sm text-slate-600 whitespace-pre-wrap">{{ comment.body | comment_html(board_members_full) }}</p>
             {% if comment.user_id == context.user_id or context.is_admin %}
             <div class="mt-2">
-              <form method="post" action="/boards/{{ slug }}/comments/{{ comment.id }}/delete" class="inline" onsubmit="return confirm('Delete comment?')">
-                <button type="submit" class="text-xs text-slate-300 hover:text-rose-500">Delete</button>
+              <form method="post" action="/boards/{{ slug }}/comments/{{ comment.id }}/delete" class="inline" onsubmit="return confirm('{{ _('Delete comment?') }}')">
+                <button type="submit" class="text-xs text-slate-300 hover:text-rose-500">{{ _('Delete') }}</button>
               </form>
             </div>
             {% endif %}
@@ -235,8 +235,8 @@
           {% endfor %}
         </div>
         <form method="post" action="/boards/{{ slug }}/cards/{{ card.id }}/comments" class="space-y-2">
-          <textarea name="body" rows="2" class="w-full px-3 py-2 text-sm border border-surface-border rounded-lg focus:outline-none focus:border-primary resize-none" placeholder="Write a comment... Use @Name to mention"></textarea>
-          <button type="submit" class="px-3 py-1.5 bg-primary text-white text-sm font-medium rounded-lg">Comment</button>
+          <textarea name="body" rows="2" class="w-full px-3 py-2 text-sm border border-surface-border rounded-lg focus:outline-none focus:border-primary resize-none" placeholder="{{ _('Write a comment... Use @Name to mention') }}"></textarea>
+          <button type="submit" class="px-3 py-1.5 bg-primary text-white text-sm font-medium rounded-lg">{{ _('Comment') }}</button>
         </form>
       </div>
     </div>
@@ -244,14 +244,14 @@
     {# Right: metadata #}
     <div class="space-y-4">
       <div>
-        <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">Watch</label>
+        <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">{{ _('Watch') }}</label>
         {% if watching_card %}
         <form method="post" action="/boards/{{ slug }}/cards/{{ card.id }}/unwatch">
-          <button type="submit" class="w-full px-3 py-2 text-sm font-medium text-primary bg-primary/10 rounded-lg hover:bg-primary/15">Watching</button>
+          <button type="submit" class="w-full px-3 py-2 text-sm font-medium text-primary bg-primary/10 rounded-lg hover:bg-primary/15">{{ _('Watching') }}</button>
         </form>
         {% else %}
         <form method="post" action="/boards/{{ slug }}/cards/{{ card.id }}/watch">
-          <button type="submit" class="w-full px-3 py-2 text-sm text-slate-600 border border-surface-border rounded-lg hover:border-primary hover:text-primary bg-white">Watch card</button>
+          <button type="submit" class="w-full px-3 py-2 text-sm text-slate-600 border border-surface-border rounded-lg hover:border-primary hover:text-primary bg-white">{{ _('Watch card') }}</button>
         </form>
         {% endif %}
         {% if card_watchers %}
@@ -266,10 +266,10 @@
       </div>
 
       <div>
-        <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">Assignee</label>
+        <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">{{ _('Assignee') }}</label>
         <form method="post" action="/boards/{{ slug }}/cards/{{ card.id }}/assign">
           <select name="assigned_to" onchange="this.form.submit()" class="w-full px-3 py-2 text-sm border border-surface-border rounded-lg focus:outline-none focus:border-primary bg-white">
-            <option value="">Unassigned</option>
+            <option value="">{{ _('Unassigned') }}</option>
             {% for member in board_members %}
             <option value="{{ member.id }}" {{ 'selected' if card.assigned_to == member.id else '' }}>{{ member.name }}</option>
             {% endfor %}
@@ -278,20 +278,20 @@
       </div>
 
       <div>
-        <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">Priority</label>
+        <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">{{ _('Priority') }}</label>
         <form method="post" action="/boards/{{ slug }}/cards/{{ card.id }}/priority">
           <select name="priority" onchange="this.form.submit()" class="w-full px-3 py-2 text-sm border border-surface-border rounded-lg focus:outline-none focus:border-primary bg-white">
-            <option value="0" {{ 'selected' if card.priority == 0 else '' }}>None</option>
-            <option value="1" {{ 'selected' if card.priority == 1 else '' }}>Low</option>
-            <option value="2" {{ 'selected' if card.priority == 2 else '' }}>Medium</option>
-            <option value="3" {{ 'selected' if card.priority == 3 else '' }}>High</option>
-            <option value="4" {{ 'selected' if card.priority == 4 else '' }}>Urgent</option>
+            <option value="0" {{ 'selected' if card.priority == 0 else '' }}>{{ _('None') }}</option>
+            <option value="1" {{ 'selected' if card.priority == 1 else '' }}>{{ _('Low') }}</option>
+            <option value="2" {{ 'selected' if card.priority == 2 else '' }}>{{ _('Medium') }}</option>
+            <option value="3" {{ 'selected' if card.priority == 3 else '' }}>{{ _('High') }}</option>
+            <option value="4" {{ 'selected' if card.priority == 4 else '' }}>{{ _('Urgent') }}</option>
           </select>
         </form>
       </div>
 
       <div>
-        <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">Due Date</label>
+        <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">{{ _('Due Date') }}</label>
         <form method="post" action="/boards/{{ slug }}/cards/{{ card.id }}/due">
           <input type="date" name="due_date" value="{{ card.due_date.isoformat() if card.due_date else '' }}" onchange="this.form.submit()" class="w-full px-3 py-2 text-sm border border-surface-border rounded-lg focus:outline-none focus:border-primary">
         </form>
@@ -300,19 +300,19 @@
       <div class="pt-4 border-t border-surface-border space-y-1.5">
         <form method="post" action="/boards/{{ slug }}/cards/{{ card.id }}/complete" class="block">
           <button type="submit" class="w-full text-left px-3 py-1.5 text-sm rounded-lg {{ 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100' if not card.completed else 'bg-slate-100 text-slate-500 hover:bg-slate-200' }} transition-colors">
-            {{ 'Mark Incomplete' if card.completed else 'Mark Complete' }}
+            {{ _('Mark Incomplete') if card.completed else _('Mark Complete') }}
           </button>
         </form>
         {% if card.cover_attachment_id %}
         <form method="post" action="/boards/{{ slug }}/cards/{{ card.id }}/remove-cover" class="block">
-          <button type="submit" class="w-full text-left px-3 py-1.5 text-sm rounded-lg text-slate-500 hover:bg-slate-100">Remove Cover</button>
+          <button type="submit" class="w-full text-left px-3 py-1.5 text-sm rounded-lg text-slate-500 hover:bg-slate-100">{{ _('Remove Cover') }}</button>
         </form>
         {% endif %}
         <form method="post" action="/boards/{{ slug }}/cards/{{ card.id }}/archive" class="block">
-          <button type="submit" class="w-full text-left px-3 py-1.5 text-sm rounded-lg text-slate-500 hover:bg-slate-100">Archive</button>
+          <button type="submit" class="w-full text-left px-3 py-1.5 text-sm rounded-lg text-slate-500 hover:bg-slate-100">{{ _('Archive') }}</button>
         </form>
-        <form method="post" action="/boards/{{ slug }}/cards/{{ card.id }}/delete" class="block" onsubmit="return confirm('Delete this card permanently?')">
-          <button type="submit" class="w-full text-left px-3 py-1.5 text-sm rounded-lg text-rose-500 hover:bg-rose-50">Delete</button>
+        <form method="post" action="/boards/{{ slug }}/cards/{{ card.id }}/delete" class="block" onsubmit="return confirm('{{ _('Delete this card permanently?') }}')">
+          <button type="submit" class="w-full text-left px-3 py-1.5 text-sm rounded-lg text-rose-500 hover:bg-rose-50">{{ _('Delete') }}</button>
         </form>
       </div>
     </div>

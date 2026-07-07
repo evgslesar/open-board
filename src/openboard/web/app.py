@@ -60,18 +60,55 @@ from openboard.core.board_templates import (
     save_board_as_template,
 )
 from openboard.db import transaction
+from openboard.i18n import compile_translation_catalogs, supported_locales
+from openboard.web.locale import (
+    get_translator,
+    select_locale_for_user,
+    set_locale_cookie,
+    translator,
+)
 
 import json
 
-templates = Jinja2Templates(directory="src/openboard/web/templates")
+def _table(connection, name: str):
+    return connection.engine._openboard_metadata.tables[name]
+
+
+def _locale_context_processor(request: Request) -> dict:
+    """Inject the gettext ``_`` callable, current locale and supported locales
+    into every template render. Uses the authenticated user's saved locale when
+    present and no explicit cookie override is set.
+    """
+    user_locale = None
+    user_id = request.session.get("user_id")
+    if user_id is not None:
+        try:
+            engine = request.app.state.engine
+            with transaction(engine) as conn:
+                users = _table(conn, "sys_users")
+                row = conn.execute(
+                    select(users.c.locale).where(users.c.id == int(user_id)).limit(1)
+                ).first()
+            if row is not None and "locale" in row._mapping.keys():
+                user_locale = row._mapping["locale"]
+        except Exception:
+            user_locale = None
+    locale = select_locale_for_user(request, user_locale)
+    return {
+        "_": translator(locale),
+        "locale": locale,
+        "supported_locales": supported_locales(),
+    }
+
+
+templates = Jinja2Templates(
+    directory="src/openboard/web/templates",
+    context_processors=[_locale_context_processor],
+)
 templates.env.filters["tojson"] = lambda value: Markup(
     json.dumps(value, ensure_ascii=False)
 )
 templates.env.filters["comment_html"] = render_comment_body
-
-
-def _table(connection, name: str):
-    return connection.engine._openboard_metadata.tables[name]
 
 
 async def current_context(request: Request) -> RequestContext:
@@ -529,6 +566,7 @@ def _checklist_item_for_board(conn, board_id: int, item_id: int) -> dict | None:
 def create_app() -> FastAPI:
     settings = get_settings()
     engine, metadata = init_engine()
+    compile_translation_catalogs()
     app = FastAPI(title="Open Board")
     app.add_middleware(SessionMiddleware, secret_key=settings.secret_key, same_site="lax")
     app.state.engine = engine
@@ -564,14 +602,45 @@ def create_app() -> FastAPI:
             with transaction(engine) as conn:
                 user = authenticate(conn, email, password)
         except AuthenticationError:
-            return templates.TemplateResponse(request, "login.html", {"next": next, "error": "Invalid email or password"}, status_code=401)
+            _ = get_translator(request)
+            return templates.TemplateResponse(request, "login.html", {"next": next, "error": _("Invalid email or password")}, status_code=401)
         request.session["user_id"] = user["id"]
+        # Apply the user's saved locale as a cookie on first login (so the
+        # interface matches their preference even if they never switched).
+        saved_locale = user.get("locale") if isinstance(user, dict) else None
+        if saved_locale and not request.cookies.get("lang"):
+            response = RedirectResponse(safe_redirect_path(next), status_code=303)
+            set_locale_cookie(response, saved_locale)
+            return response
         return RedirectResponse(safe_redirect_path(next), status_code=303)
 
     @app.post("/logout")
     def logout(request: Request):
         request.session.clear()
         return RedirectResponse("/login", status_code=303)
+
+    @app.get("/set-locale/{locale}")
+    def set_locale(request: Request, locale: str):
+        from openboard.i18n import normalize_locale
+
+        normalized = normalize_locale(locale)
+        referer = request.headers.get("referer", "/")
+        response = RedirectResponse(referer, status_code=303)
+        set_locale_cookie(response, normalized)
+        # Persist the choice for authenticated users.
+        user_id = request.session.get("user_id")
+        if user_id is not None:
+            try:
+                with transaction(engine) as conn:
+                    users = _table(conn, "sys_users")
+                    conn.execute(
+                        users.update().where(users.c.id == int(user_id)).values(
+                            locale=normalized
+                        )
+                    )
+            except Exception:
+                pass
+        return response
 
     # --- Dashboard ---
 
@@ -613,10 +682,11 @@ def create_app() -> FastAPI:
 
     @app.post("/boards/new")
     async def board_create(request: Request, context: CurrentContext):
+        _ = get_translator(request, context.locale)
         form = dict(await request.form())
         name = form.get("name", "").strip()
         if not name:
-            return templates.TemplateResponse(request, "board_form.html", {"board": {"name": name, "description": form.get("description", "")}, "is_new": True, "error": "Name required", "context": context}, status_code=400)
+            return templates.TemplateResponse(request, "board_form.html", {"board": {"name": name, "description": form.get("description", "")}, "is_new": True, "error": _("Name required"), "context": context}, status_code=400)
         description = form.get("description", "").strip()
         bg_color = form.get("background_color", "").strip() or None
         voting_enabled = form.get("voting_enabled") == "1"
@@ -629,18 +699,20 @@ def create_app() -> FastAPI:
             board_id = result.inserted_primary_key[0]
             conn.execute(members_t.insert().values(board_id=board_id, user_id=context.user_id, role="owner"))
             log_audit(conn, context, "board", "created board", board_id=board_id, object_id=board_id, after={"name": name, "slug": slug})
-        return toast_redirect(f"/boards/{slug}", "Board created")
+        return toast_redirect(f"/boards/{slug}", _("Board created"))
 
     @app.get("/boards/{slug}/edit", response_class=HTMLResponse)
     def board_edit_form(request: Request, slug: str, context: CurrentContext):
+        _ = get_translator(request, context.locale)
         with transaction(engine) as conn:
             board = _board_with_access(conn, context, slug, min_role="owner")
             if board is None:
-                return templates.TemplateResponse(request, "error.html", {"message": "Board not found", "context": context}, status_code=404)
+                return templates.TemplateResponse(request, "error.html", {"message": _("Board not found"), "context": context}, status_code=404)
         return templates.TemplateResponse(request, "board_form.html", {"board": board, "is_new": False, "context": context})
 
     @app.post("/boards/{slug}/edit")
     async def board_update(request: Request, slug: str, context: CurrentContext):
+        _ = get_translator(request, context.locale)
         form = dict(await request.form())
         name = form.get("name", "").strip()
         description = form.get("description", "").strip()
@@ -650,14 +722,15 @@ def create_app() -> FastAPI:
         with transaction(engine) as conn:
             board = _board_with_access(conn, context, slug, min_role="owner")
             if board is None:
-                return templates.TemplateResponse(request, "error.html", {"message": "Board not found", "context": context}, status_code=404)
+                return templates.TemplateResponse(request, "error.html", {"message": _("Board not found"), "context": context}, status_code=404)
             boards_t = _table(conn, "sys_boards")
             conn.execute(boards_t.update().where(boards_t.c.id == board["id"]).values(name=name, description=description or None, background_color=bg_color, voting_enabled=voting_enabled, card_aging_enabled=card_aging_enabled))
             log_audit(conn, context, "board", "updated board", board_id=board["id"], object_id=board["id"], after={"name": name})
-        return toast_redirect(f"/boards/{slug}", "Board updated")
+        return toast_redirect(f"/boards/{slug}", _("Board updated"))
 
     @app.post("/boards/{slug}/archive")
-    def board_archive(slug: str, context: CurrentContext):
+    def board_archive(request: Request, slug: str, context: CurrentContext):
+        _ = get_translator(request, context.locale)
         from datetime import datetime
         with transaction(engine) as conn:
             board = _board_with_access(conn, context, slug, min_role="owner")
@@ -666,7 +739,7 @@ def create_app() -> FastAPI:
             boards_t = _table(conn, "sys_boards")
             conn.execute(boards_t.update().where(boards_t.c.id == board["id"]).values(archived=True, archived_at=datetime.now()))
             log_audit(conn, context, "board", "archived board", board_id=board["id"], object_id=board["id"], after={"name": board["name"]})
-        return toast_redirect("/", "Board archived")
+        return toast_redirect("/", _("Board archived"))
 
     @app.post("/boards/{slug}/delete")
     def board_delete(slug: str, context: CurrentContext):
@@ -709,11 +782,12 @@ def create_app() -> FastAPI:
 
     @app.post("/boards/{slug}/save-template")
     async def board_save_template(request: Request, slug: str, context: CurrentContext):
+        _ = get_translator(request, context.locale)
         form = dict(await request.form())
         name = form.get("name", "").strip()
         description = form.get("description", "").strip() or None
         if not name:
-            return toast_redirect(f"/boards/{slug}/edit", "Template name is required")
+            return toast_redirect(f"/boards/{slug}/edit", _("Template name is required"))
         with transaction(engine) as conn:
             board = _board_with_access(conn, context, slug, min_role="owner")
             if board is None:
@@ -721,19 +795,20 @@ def create_app() -> FastAPI:
             save_board_as_template(conn, board["id"], name, description, context.user_id)
             log_audit(conn, context, "board", "saved board template",
                       board_id=board["id"], after={"template_name": name})
-        return toast_redirect("/templates", f'Template "{name}" saved')
+        return toast_redirect("/templates", _('Template "{name}" saved').format(name=name))
 
     @app.post("/boards/import")
     async def board_import(request: Request, context: CurrentContext):
+        _ = get_translator(request, context.locale)
         form = await request.form()
         upload = form.get("file")
         if upload is None or not getattr(upload, "filename", None):
-            return toast_redirect("/templates", "Choose a JSON file to import")
+            return toast_redirect("/templates", _("Choose a JSON file to import"))
         raw = await upload.read()
         try:
             data = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError):
-            return toast_redirect("/templates", "Invalid JSON file")
+            return toast_redirect("/templates", _("Invalid JSON file"))
         try:
             with transaction(engine) as conn:
                 board_id, slug = import_board_json(conn, context.user_id, data)
@@ -742,7 +817,7 @@ def create_app() -> FastAPI:
                           after={"name": data.get("board", {}).get("name")})
         except ValueError as exc:
             return toast_redirect("/templates", str(exc))
-        return toast_redirect(f"/boards/{slug}", "Board imported")
+        return toast_redirect(f"/boards/{slug}", _("Board imported"))
 
     @app.get("/templates", response_class=HTMLResponse)
     def templates_page(request: Request, context: CurrentContext):
@@ -757,6 +832,7 @@ def create_app() -> FastAPI:
 
     @app.post("/boards/from-template/{template_id}")
     async def board_from_template(request: Request, template_id: int, context: CurrentContext):
+        _ = get_translator(request, context.locale)
         form = dict(await request.form())
         name = form.get("name", "").strip() or None
         try:
@@ -768,17 +844,18 @@ def create_app() -> FastAPI:
                           board_id=board_id, object_id=board_id)
         except ValueError as exc:
             return toast_redirect("/templates", str(exc))
-        return toast_redirect(f"/boards/{slug}", "Board created from template")
+        return toast_redirect(f"/boards/{slug}", _("Board created from template"))
 
     # --- Board View (Kanban) ---
 
     @app.get("/boards/{slug}", response_class=HTMLResponse)
     def board_view(request: Request, slug: str, context: CurrentContext):
+        _ = get_translator(request, context.locale)
         with transaction(engine) as conn:
             boards_t = _table(conn, "sys_boards")
             board = conn.execute(select(boards_t).where(boards_t.c.slug == slug).limit(1)).first()
             if board is None:
-                return templates.TemplateResponse(request, "error.html", {"message": "Board not found", "context": context}, status_code=404)
+                return templates.TemplateResponse(request, "error.html", {"message": _("Board not found"), "context": context}, status_code=404)
             board = dict(board._mapping)
 
             from openboard.core.security import require_board_access
@@ -959,18 +1036,19 @@ def create_app() -> FastAPI:
 
     @app.get("/boards/{slug}/cards/{card_id}", response_class=HTMLResponse)
     def card_modal(request: Request, slug: str, card_id: int, context: CurrentContext):
+        _ = get_translator(request, context.locale)
         with transaction(engine) as conn:
             board = _board_with_access(conn, context, slug)
             if board is None:
-                return templates.TemplateResponse(request, "error.html", {"message": "Board not found", "context": context}, status_code=404)
+                return templates.TemplateResponse(request, "error.html", {"message": _("Board not found"), "context": context}, status_code=404)
 
             cards_t = _table(conn, "cards")
             card = conn.execute(select(cards_t).where(cards_t.c.id == card_id).limit(1)).first()
             if card is None:
-                return templates.TemplateResponse(request, "error.html", {"message": "Card not found", "context": context}, status_code=404)
+                return templates.TemplateResponse(request, "error.html", {"message": _("Card not found"), "context": context}, status_code=404)
             card = dict(card._mapping)
             if card["board_id"] != board["id"]:
-                return templates.TemplateResponse(request, "error.html", {"message": "Card not found", "context": context}, status_code=404)
+                return templates.TemplateResponse(request, "error.html", {"message": _("Card not found"), "context": context}, status_code=404)
 
             labels_t = _table(conn, "labels")
             card_labels_t = _table(conn, "card_labels")
@@ -1166,7 +1244,8 @@ def create_app() -> FastAPI:
         return RedirectResponse(f"/boards/{slug}/cards/{card_id}", status_code=303)
 
     @app.post("/boards/{slug}/cards/{card_id}/complete")
-    def card_complete(slug: str, card_id: int, context: CurrentContext):
+    def card_complete(request: Request, slug: str, card_id: int, context: CurrentContext):
+        _ = get_translator(request, context.locale)
         from openboard.core.schema import utcnow
         with transaction(engine) as conn:
             board = _board_with_access(conn, context, slug, min_role="editor")
@@ -1180,7 +1259,7 @@ def create_app() -> FastAPI:
             conn.execute(cards_t.update().where(cards_t.c.id == card_id).values(completed=new_val, completed_at=utcnow() if new_val else None, completed_by=context.user_id if new_val else None))
             log_audit(conn, context, "card", "completed card" if new_val else "reopened card", board_id=board["id"], object_id=card_id, after={"title": card["title"]})
         return toast_redirect(f"/boards/{slug}/cards/{card_id}",
-                              "Card completed" if new_val else "Card reopened")
+                              _("Card completed") if new_val else _("Card reopened"))
 
     @app.post("/boards/{slug}/cards/{card_id}/delete")
     def card_delete(slug: str, card_id: int, context: CurrentContext):
@@ -1197,7 +1276,8 @@ def create_app() -> FastAPI:
         return RedirectResponse(f"/boards/{slug}", status_code=303)
 
     @app.post("/boards/{slug}/cards/{card_id}/archive")
-    def card_archive(slug: str, card_id: int, context: CurrentContext):
+    def card_archive(request: Request, slug: str, card_id: int, context: CurrentContext):
+        _ = get_translator(request, context.locale)
         from openboard.core.schema import utcnow
         with transaction(engine) as conn:
             board = _board_with_access(conn, context, slug, min_role="editor")
@@ -1207,7 +1287,7 @@ def create_app() -> FastAPI:
             cards_t = _table(conn, "cards")
             conn.execute(cards_t.update().where(cards_t.c.id == card_id).values(archived=True, archived_at=utcnow()))
             log_audit(conn, context, "card", "archived card", board_id=board["id"], object_id=card_id, after={"title": card["title"]})
-        return toast_redirect(f"/boards/{slug}", "Card archived")
+        return toast_redirect(f"/boards/{slug}", _("Card archived"))
 
     # --- Labels ---
 
@@ -1423,7 +1503,8 @@ def create_app() -> FastAPI:
     # --- Voting ---
 
     @app.post("/boards/{slug}/cards/{card_id}/vote")
-    def card_vote(slug: str, card_id: int, context: CurrentContext):
+    def card_vote(request: Request, slug: str, card_id: int, context: CurrentContext):
+        _ = get_translator(request, context.locale)
         from openboard.core.schema import utcnow
         from sqlalchemy import and_ as _and
         with transaction(engine) as conn:
@@ -1437,7 +1518,7 @@ def create_app() -> FastAPI:
             if existing is None:
                 conn.execute(votes_t.insert().values(card_id=card_id, user_id=context.user_id, voted_at=utcnow()))
                 log_audit(conn, context, "card", "voted", board_id=board["id"], object_id=card_id)
-        return toast_redirect(f"/boards/{slug}/cards/{card_id}", "Vote added")
+        return toast_redirect(f"/boards/{slug}/cards/{card_id}", _("Vote added"))
 
     @app.post("/boards/{slug}/cards/{card_id}/unvote")
     def card_unvote(slug: str, card_id: int, context: CurrentContext):
@@ -1682,13 +1763,14 @@ def create_app() -> FastAPI:
 
     @app.get("/boards/{slug}/activity", response_class=HTMLResponse)
     def board_activity_page(request: Request, slug: str, context: CurrentContext, offset: int = 0):
+        _ = get_translator(request, context.locale)
         offset = max(offset, 0)
         with transaction(engine) as conn:
             board = _board_with_access(conn, context, slug)
             if board is None:
                 return templates.TemplateResponse(
                     request, "error.html",
-                    {"message": "Board not found", "context": context},
+                    {"message": _("Board not found"), "context": context},
                     status_code=404,
                 )
             entries, has_more = fetch_activity_entries(
@@ -1702,27 +1784,28 @@ def create_app() -> FastAPI:
         template = "partials/activity_entries.html" if request.headers.get("HX-Request") else "activity.html"
         return templates.TemplateResponse(request, template, {
             "context": context, "boards": boards_sidebar,
-            "title": f"Activity: {board['name']}",
-            "subtitle": "Recent actions on this board",
+            "title": _("Activity: {name}").format(name=board["name"]),
+            "subtitle": _("Recent actions on this board"),
             **ctx,
         })
 
     @app.get("/boards/{slug}/cards/{card_id}/activity", response_class=HTMLResponse)
     def card_activity_page(request: Request, slug: str, card_id: int, context: CurrentContext, offset: int = 0):
+        _ = get_translator(request, context.locale)
         offset = max(offset, 0)
         with transaction(engine) as conn:
             board = _board_with_access(conn, context, slug)
             if board is None:
                 return templates.TemplateResponse(
                     request, "error.html",
-                    {"message": "Board not found", "context": context},
+                    {"message": _("Board not found"), "context": context},
                     status_code=404,
                 )
             card = _card_for_board(conn, board["id"], card_id)
             if card is None:
                 return templates.TemplateResponse(
                     request, "error.html",
-                    {"message": "Card not found", "context": context},
+                    {"message": _("Card not found"), "context": context},
                     status_code=404,
                 )
             entries, has_more = fetch_activity_entries(
@@ -1736,8 +1819,8 @@ def create_app() -> FastAPI:
         template = "partials/activity_entries.html" if request.headers.get("HX-Request") else "activity.html"
         return templates.TemplateResponse(request, template, {
             "context": context, "boards": boards_sidebar,
-            "title": f"Activity: {card['title']}",
-            "subtitle": f"Recent actions on {board['name']}",
+            "title": _("Activity: {name}").format(name=card["title"]),
+            "subtitle": _("Recent actions on {name}").format(name=board["name"]),
             **ctx,
         })
 
@@ -1761,11 +1844,12 @@ def create_app() -> FastAPI:
 
     @app.get("/stats/users/{user_id}", response_class=HTMLResponse)
     def stats_user_page(request: Request, user_id: int, context: CurrentContext):
+        _ = get_translator(request, context.locale)
         with transaction(engine) as conn:
             if not _can_view_user_stats(conn, context, user_id):
                 return templates.TemplateResponse(
                     request, "error.html",
-                    {"message": "Access denied", "context": context},
+                    {"message": _("Access denied"), "context": context},
                     status_code=403,
                 )
             users_t = _table(conn, "sys_users")
@@ -1773,7 +1857,7 @@ def create_app() -> FastAPI:
             if user is None:
                 return templates.TemplateResponse(
                     request, "error.html",
-                    {"message": "User not found", "context": context},
+                    {"message": _("User not found"), "context": context},
                     status_code=404,
                 )
             user = dict(user._mapping)
@@ -1781,26 +1865,27 @@ def create_app() -> FastAPI:
             chart_data = build_chart_payload(conn, board_ids=board_ids, user_id=user_id)
             payload = _stats_template_context(
                 conn, context, board_ids=board_ids, chart_data=chart_data,
-                page_title=f"Statistics: {user['name']}",
-                page_subtitle="Personal metrics across shared boards.",
+                page_title=_("Statistics: {name}").format(name=user["name"]),
+                page_subtitle=_("Personal metrics across shared boards."),
             )
         return templates.TemplateResponse(request, "stats.html", payload)
 
     @app.get("/stats/boards/{slug}", response_class=HTMLResponse)
     def stats_board_page(request: Request, slug: str, context: CurrentContext):
+        _ = get_translator(request, context.locale)
         with transaction(engine) as conn:
             board = _board_with_access(conn, context, slug)
             if board is None:
                 return templates.TemplateResponse(
                     request, "error.html",
-                    {"message": "Board not found", "context": context},
+                    {"message": _("Board not found"), "context": context},
                     status_code=404,
                 )
             chart_data = build_chart_payload(conn, board_id=board["id"])
             payload = _stats_template_context(
                 conn, context, board_ids=[board["id"]], chart_data=chart_data,
-                page_title=f"Statistics: {board['name']}",
-                page_subtitle="Board metrics and flow.",
+                page_title=_("Statistics: {name}").format(name=board["name"]),
+                page_subtitle=_("Board metrics and flow."),
                 show_board_progress=True,
                 show_cfd=True,
             )
@@ -1865,6 +1950,7 @@ def create_app() -> FastAPI:
 
     @app.post("/users/new")
     async def user_create(request: Request, context: CurrentContext):
+        _ = get_translator(request, context.locale)
         err = _admin_or_403(request, context)
         if err:
             return err
@@ -1880,7 +1966,7 @@ def create_app() -> FastAPI:
                 boards_sidebar = _user_boards(conn, context.user_id)
             return templates.TemplateResponse(request, "user_form.html", {
                 "user": {"name": name, "email": email_addr, "role": role},
-                "is_new": True, "error": "All fields are required",
+                "is_new": True, "error": _("All fields are required"),
                 "context": context, "boards": boards_sidebar,
             }, status_code=400)
         with transaction(engine) as conn:
@@ -1888,7 +1974,7 @@ def create_app() -> FastAPI:
                 boards_sidebar = _user_boards(conn, context.user_id)
                 return templates.TemplateResponse(request, "user_form.html", {
                     "user": {"name": name, "email": email_addr, "role": role},
-                    "is_new": True, "error": f"Email {email_addr} is already taken",
+                    "is_new": True, "error": _("Email {email} is already taken").format(email=email_addr),
                     "context": context, "boards": boards_sidebar,
                 }, status_code=400)
             users_t = _table(conn, "sys_users")
@@ -1901,10 +1987,11 @@ def create_app() -> FastAPI:
             new_id = result.inserted_primary_key[0]
             log_audit(conn, context, "user", "created user",
                       object_id=new_id, after={"name": name, "email": email_addr, "role": role})
-        return toast_redirect("/users", f"User {name} created")
+        return toast_redirect("/users", _("User {name} created").format(name=name))
 
     @app.get("/users/{user_id}/edit", response_class=HTMLResponse)
     def user_edit_form(request: Request, user_id: int, context: CurrentContext):
+        _ = get_translator(request, context.locale)
         err = _admin_or_403(request, context)
         if err:
             return err
@@ -1913,7 +2000,7 @@ def create_app() -> FastAPI:
             row = conn.execute(select(users_t).where(users_t.c.id == user_id).limit(1)).first()
             if row is None:
                 return templates.TemplateResponse(request, "error.html",
-                    {"message": "User not found", "context": context}, status_code=404)
+                    {"message": _("User not found"), "context": context}, status_code=404)
             boards_sidebar = _user_boards(conn, context.user_id)
         return templates.TemplateResponse(request, "user_form.html", {
             "user": dict(row._mapping), "is_new": False,
@@ -1922,6 +2009,7 @@ def create_app() -> FastAPI:
 
     @app.post("/users/{user_id}/edit")
     async def user_update(request: Request, user_id: int, context: CurrentContext):
+        _ = get_translator(request, context.locale)
         err = _admin_or_403(request, context)
         if err:
             return err
@@ -1941,7 +2029,7 @@ def create_app() -> FastAPI:
             user.update({"name": name, "email": email_addr, "role": role, "is_active": is_active})
             return templates.TemplateResponse(request, "user_form.html", {
                 "user": user, "is_new": False,
-                "error": "Name and email are required",
+                "error": _("Name and email are required"),
                 "context": context, "boards": boards_sidebar,
             }, status_code=400)
         with transaction(engine) as conn:
@@ -1949,7 +2037,7 @@ def create_app() -> FastAPI:
             row = conn.execute(select(users_t).where(users_t.c.id == user_id).limit(1)).first()
             if row is None:
                 return templates.TemplateResponse(request, "error.html",
-                    {"message": "User not found", "context": context}, status_code=404)
+                    {"message": _("User not found"), "context": context}, status_code=404)
             current = dict(row._mapping)
 
             # Guard against removing the last admin (demotion or deactivation).
@@ -1969,7 +2057,7 @@ def create_app() -> FastAPI:
                 boards_sidebar = _user_boards(conn, context.user_id)
                 return templates.TemplateResponse(request, "user_form.html", {
                     "user": current, "is_new": False,
-                    "error": f"Email {email_addr} is already taken",
+                    "error": _("Email {email} is already taken").format(email=email_addr),
                     "context": context, "boards": boards_sidebar,
                 }, status_code=400)
 
@@ -1978,10 +2066,11 @@ def create_app() -> FastAPI:
             ))
             log_audit(conn, context, "user", "updated user",
                       object_id=user_id, after={"name": name, "email": email_addr, "role": role, "is_active": is_active})
-        return toast_redirect("/users", "User updated")
+        return toast_redirect("/users", _("User updated"))
 
     @app.post("/users/{user_id}/reset-password")
     async def user_reset_password(request: Request, user_id: int, context: CurrentContext):
+        _ = get_translator(request, context.locale)
         err = _admin_or_403(request, context)
         if err:
             return err
@@ -1994,12 +2083,12 @@ def create_app() -> FastAPI:
             row = conn.execute(select(users_t.c.id).where(users_t.c.id == user_id).limit(1)).first()
             if row is None:
                 return templates.TemplateResponse(request, "error.html",
-                    {"message": "User not found", "context": context}, status_code=404)
+                    {"message": _("User not found"), "context": context}, status_code=404)
             conn.execute(users_t.update().where(users_t.c.id == user_id).values(
                 password_hash=hash_password(password),
             ))
             log_audit(conn, context, "user", "reset password", object_id=user_id)
-        return toast_redirect(f"/users/{user_id}/edit", "Password reset")
+        return toast_redirect(f"/users/{user_id}/edit", _("Password reset"))
 
     @app.post("/users/{user_id}/deactivate")
     def user_deactivate(user_id: int, context: CurrentContext):
@@ -2091,6 +2180,7 @@ def create_app() -> FastAPI:
 
     @app.post("/archive/boards/{board_id}/restore")
     def archive_restore_board(request: Request, board_id: int, context: CurrentContext):
+        _ = get_translator(request, context.locale)
         with transaction(engine) as conn:
             boards_t = _table(conn, "sys_boards")
             row = conn.execute(select(boards_t).where(boards_t.c.id == board_id).limit(1)).first()
@@ -2103,10 +2193,11 @@ def create_app() -> FastAPI:
                 archived=False, archived_at=None))
             log_audit(conn, context, "board", "restored board",
                       board_id=board_id, object_id=board_id, after={"name": row._mapping["name"]})
-        return toast_redirect("/archive", "Board restored")
+        return toast_redirect("/archive", _("Board restored"))
 
     @app.post("/archive/columns/{column_id}/restore")
     def archive_restore_column(request: Request, column_id: int, context: CurrentContext):
+        _ = get_translator(request, context.locale)
         with transaction(engine) as conn:
             columns_t = _table(conn, "columns")
             row = conn.execute(select(columns_t).where(columns_t.c.id == column_id).limit(1)).first()
@@ -2120,10 +2211,11 @@ def create_app() -> FastAPI:
                 archived=False, archived_at=None))
             log_audit(conn, context, "column", "restored column",
                       board_id=board_id, object_id=column_id, after={"name": row._mapping["name"]})
-        return toast_redirect("/archive", "Column restored")
+        return toast_redirect("/archive", _("Column restored"))
 
     @app.post("/archive/cards/{card_id}/restore")
     def archive_restore_card(request: Request, card_id: int, context: CurrentContext):
+        _ = get_translator(request, context.locale)
         with transaction(engine) as conn:
             cards_t = _table(conn, "cards")
             row = conn.execute(select(cards_t).where(cards_t.c.id == card_id).limit(1)).first()
@@ -2137,7 +2229,7 @@ def create_app() -> FastAPI:
                 archived=False, archived_at=None))
             log_audit(conn, context, "card", "restored card",
                       board_id=board_id, object_id=card_id, after={"title": row._mapping["title"]})
-        return toast_redirect("/archive", "Card restored")
+        return toast_redirect("/archive", _("Card restored"))
 
     @app.get("/profile", response_class=HTMLResponse)
     def profile_page(request: Request, context: CurrentContext,
@@ -2158,6 +2250,7 @@ def create_app() -> FastAPI:
 
     @app.post("/profile")
     async def profile_update(request: Request, context: CurrentContext):
+        _ = get_translator(request, context.locale)
         form = dict(await request.form())
         name = form.get("name", "").strip()
         email_addr = form.get("email", "").strip().lower()
@@ -2172,7 +2265,7 @@ def create_app() -> FastAPI:
             user.update({"name": name, "email": email_addr, "avatar_color": avatar_color, "bio": bio})
             return templates.TemplateResponse(request, "profile.html", {
                 "user": user,
-                "profile_error": "Name and email are required",
+                "profile_error": _("Name and email are required"),
                 "context": context, "boards": boards_sidebar,
             }, status_code=400)
         with transaction(engine) as conn:
@@ -2184,7 +2277,7 @@ def create_app() -> FastAPI:
                 user.update({"name": name, "email": email_addr, "avatar_color": avatar_color, "bio": bio})
                 return templates.TemplateResponse(request, "profile.html", {
                     "user": user,
-                    "profile_error": f"Email {email_addr} is already taken",
+                    "profile_error": _("Email {email} is already taken").format(email=email_addr),
                     "context": context, "boards": boards_sidebar,
                 }, status_code=400)
             users_t = _table(conn, "sys_users")
@@ -2194,10 +2287,11 @@ def create_app() -> FastAPI:
             log_audit(conn, context, "user", "updated profile",
                       object_id=context.user_id,
                       after={"name": name, "email": email_addr, "avatar_color": avatar_color})
-        return toast_redirect("/profile", "Profile saved")
+        return toast_redirect("/profile", _("Profile saved"))
 
     @app.post("/profile/password")
     async def profile_password(request: Request, context: CurrentContext):
+        _ = get_translator(request, context.locale)
         form = dict(await request.form())
         current_password = form.get("current_password", "")
         new_password = form.get("new_password", "")
@@ -2208,12 +2302,12 @@ def create_app() -> FastAPI:
             boards_sidebar = _user_boards(conn, context.user_id)
             if not verify_password(current_password, user_data.get("password_hash")):
                 return templates.TemplateResponse(request, "profile.html", {
-                    "user": user_data, "password_error": "Current password is incorrect",
+                    "user": user_data, "password_error": _("Current password is incorrect"),
                     "context": context, "boards": boards_sidebar,
                 }, status_code=400)
             if not new_password:
                 return templates.TemplateResponse(request, "profile.html", {
-                    "user": user_data, "password_error": "New password cannot be empty",
+                    "user": user_data, "password_error": _("New password cannot be empty"),
                     "context": context, "boards": boards_sidebar,
                 }, status_code=400)
             conn.execute(users_t.update().where(users_t.c.id == context.user_id).values(
@@ -2227,17 +2321,24 @@ def create_app() -> FastAPI:
 
     @app.post("/profile/preferences")
     async def profile_preferences(request: Request, context: CurrentContext):
+        _ = get_translator(request, context.locale)
         form = dict(await request.form())
         email_notifications = form.get("email_notifications") == "1"
+        from openboard.i18n import normalize_locale
+
+        new_locale = normalize_locale(form.get("locale", "").strip()) or context.locale
         with transaction(engine) as conn:
             users_t = _table(conn, "sys_users")
             conn.execute(users_t.update().where(users_t.c.id == context.user_id).values(
                 email_notifications=email_notifications,
+                locale=new_locale,
             ))
             log_audit(conn, context, "user", "updated preferences",
                       object_id=context.user_id,
-                      after={"email_notifications": email_notifications})
-        return toast_redirect("/profile", "Preferences saved")
+                      after={"email_notifications": email_notifications, "locale": new_locale})
+        response = toast_redirect("/profile", _("Preferences saved"))
+        set_locale_cookie(response, new_locale)
+        return response
 
 
     return app

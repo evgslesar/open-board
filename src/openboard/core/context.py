@@ -10,3 +10,4 @@ class RequestContext:
     user_email: str
     is_admin: bool
     avatar_color: str = "#F59E0B"
+    locale: str = "en"

@@ -2,7 +2,7 @@
 <div class="sticky top-0 z-30 flex items-center gap-2 md:gap-3 px-3 md:px-6 py-2 md:py-2.5 bg-surface-card/95 backdrop-blur border-b border-surface-border">
   <button type="button" @click="menuOpen = true"
           class="md:hidden inline-flex shrink-0 items-center justify-center w-10 h-10 rounded-lg border border-surface-border bg-white text-slate-700 hover:bg-slate-50 transition-colors"
-          aria-label="Open menu">
+          aria-label="{{ _('Open menu') }}">
     <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
       <path stroke-linecap="round" stroke-linejoin="round" d="M3.75 6.75h16.5M3.75 12h16.5m-16.5 5.25h16.5"/>
     </svg>
@@ -12,6 +12,24 @@
 
   <div class="flex-1 md:flex-none md:w-full md:max-w-xl min-w-0">
     {% include "partials/global_search.html" %}
+  </div>
+
+  {# Language switcher #}
+  <div class="relative shrink-0" x-data="{ open: false }">
+    <button type="button" @click="open = !open" @click.outside="open = false"
+            class="flex items-center gap-1 px-2 py-1.5 text-sm text-slate-600 hover:text-slate-900 rounded-lg border border-surface-border bg-white hover:bg-slate-50"
+            aria-label="{{ _('Language') }}">
+      <span>🌐</span><span class="hidden sm:inline">{{ (locale or 'en')|upper }}</span>
+    </button>
+    <div x-show="open" x-cloak
+         class="absolute right-0 mt-1 w-36 bg-white rounded-md shadow-lg border border-surface-border py-1 z-50">
+      {% for loc in supported_locales %}
+      <a href="/set-locale/{{ loc }}"
+         class="block px-3 py-1.5 text-sm hover:bg-slate-100 {{ 'font-semibold text-primary' if loc == (locale or 'en') else 'text-slate-700' }}">
+        {{ loc|upper }}{% if loc == 'ru' %} · {{ _('Русский') }}{% else %} · {{ _('English') }}{% endif %}
+      </a>
+      {% endfor %}
+    </div>
   </div>
 
   {# Notifications bell — visible on all sizes #}

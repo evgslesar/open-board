@@ -4,7 +4,7 @@
 {% block content %}
 <div class="max-w-xl mx-auto">
   <h1 class="text-2xl font-semibold text-primary-dark mb-6">
-    {% if is_new %}Create Board{% else %}Edit Board{% endif %}
+    {% if is_new %}{{ _('Create Board') }}{% else %}{{ _('Edit Board') }}{% endif %}
   </h1>
 
   {% if error %}
@@ -14,87 +14,87 @@
   <form method="post" action="{{ '/boards/new' if is_new else '/boards/' ~ board.slug ~ '/edit' }}"
         class="bg-surface-card border border-surface-border rounded-xl p-6 space-y-4">
     <div>
-      <label class="block text-sm font-medium text-slate-600 mb-1.5">Name</label>
+      <label class="block text-sm font-medium text-slate-600 mb-1.5">{{ _('Name') }}</label>
       <input type="text" name="name" required value="{{ board.name or '' }}"
              class="w-full px-3 py-2 border border-surface-border rounded-lg focus:outline-none focus:border-primary"
-             placeholder="e.g. Product Development">
+             placeholder="{{ _('e.g. Product Development') }}">
     </div>
 
     <div>
-      <label class="block text-sm font-medium text-slate-600 mb-1.5">Description</label>
+      <label class="block text-sm font-medium text-slate-600 mb-1.5">{{ _('Description') }}</label>
       <textarea name="description" rows="3"
                 class="w-full px-3 py-2 border border-surface-border rounded-lg focus:outline-none focus:border-primary resize-none"
-                placeholder="What is this board about?">{{ board.description or '' }}</textarea>
+                placeholder="{{ _('What is this board about?') }}">{{ board.description or '' }}</textarea>
     </div>
 
     <div>
-      <label class="block text-sm font-medium text-slate-600 mb-1.5">Background color (optional)</label>
+      <label class="block text-sm font-medium text-slate-600 mb-1.5">{{ _('Background color (optional)') }}</label>
       <div class="flex items-center gap-3">
         <input type="color" name="background_color" value="{{ board.background_color or '#1E3A8A' }}"
                class="w-10 h-10 rounded cursor-pointer">
-        <span class="text-sm text-slate-400">Choose a background color for the board header</span>
+        <span class="text-sm text-slate-400">{{ _('Choose a background color for the board header') }}</span>
       </div>
     </div>
 
     <fieldset class="space-y-2 pt-1">
-      <legend class="block text-sm font-medium text-slate-600 mb-1.5">Board options</legend>
+      <legend class="block text-sm font-medium text-slate-600 mb-1.5">{{ _('Board options') }}</legend>
       <label class="flex items-center gap-3 cursor-pointer">
         <input type="checkbox" name="voting_enabled" value="1"
                {{ 'checked' if board.voting_enabled is undefined or board.voting_enabled else '' }}
                class="w-4 h-4 rounded border-surface-border text-primary focus:ring-primary">
-        <span class="text-sm text-slate-600">Allow voting on cards</span>
+        <span class="text-sm text-slate-600">{{ _('Allow voting on cards') }}</span>
       </label>
       <label class="flex items-center gap-3 cursor-pointer">
         <input type="checkbox" name="card_aging_enabled" value="1"
                {{ 'checked' if board.card_aging_enabled else '' }}
                class="w-4 h-4 rounded border-surface-border text-primary focus:ring-primary">
-        <span class="text-sm text-slate-600">Card aging — fade cards untouched for over a week</span>
+        <span class="text-sm text-slate-600">{{ _('Card aging — fade cards untouched for over a week') }}</span>
       </label>
     </fieldset>
 
     <div class="flex items-center gap-3 pt-2">
       <button type="submit"
               class="px-5 py-2 bg-primary text-white font-medium rounded-lg hover:bg-primary-dark transition-colors">
-        {% if is_new %}Create{% else %}Save{% endif %}
+        {% if is_new %}{{ _('Create') }}{% else %}{{ _('Save') }}{% endif %}
       </button>
       <a href="{{ '/' if is_new else '/boards/' ~ board.slug }}"
-         class="px-5 py-2 text-slate-500 hover:text-slate-700">Cancel</a>
+         class="px-5 py-2 text-slate-500 hover:text-slate-700">{{ _('Cancel') }}</a>
     </div>
   </form>
 
   {% if not is_new %}
   <div class="mt-8 space-y-6 max-w-xl">
     <div class="bg-surface-card border border-surface-border rounded-xl p-6">
-      <h2 class="text-sm font-semibold uppercase tracking-wider text-slate-400 mb-3">Export</h2>
-      <p class="text-sm text-slate-500 mb-3">Download a copy of this board for backup or migration.</p>
+      <h2 class="text-sm font-semibold uppercase tracking-wider text-slate-400 mb-3">{{ _('Export') }}</h2>
+      <p class="text-sm text-slate-500 mb-3">{{ _('Download a copy of this board for backup or migration.') }}</p>
       <div class="flex flex-wrap gap-2">
         <a href="/boards/{{ board.slug }}/export?format=json"
            class="px-4 py-2 text-sm font-medium bg-white border border-surface-border rounded-lg hover:border-primary hover:text-primary transition-colors">
-          Export JSON
+          {{ _('Export JSON') }}
         </a>
         <a href="/boards/{{ board.slug }}/export?format=csv"
            class="px-4 py-2 text-sm font-medium bg-white border border-surface-border rounded-lg hover:border-primary hover:text-primary transition-colors">
-          Export CSV
+          {{ _('Export CSV') }}
         </a>
       </div>
     </div>
 
     <div class="bg-surface-card border border-surface-border rounded-xl p-6">
-      <h2 class="text-sm font-semibold uppercase tracking-wider text-slate-400 mb-3">Save as template</h2>
+      <h2 class="text-sm font-semibold uppercase tracking-wider text-slate-400 mb-3">{{ _('Save as template') }}</h2>
       <form method="post" action="/boards/{{ board.slug }}/save-template" class="space-y-3">
         <div>
-          <label class="block text-sm font-medium text-slate-600 mb-1.5">Template name</label>
+          <label class="block text-sm font-medium text-slate-600 mb-1.5">{{ _('Template name') }}</label>
           <input type="text" name="name" required value="{{ board.name }} Template"
                  class="w-full px-3 py-2 border border-surface-border rounded-lg focus:outline-none focus:border-primary">
         </div>
         <div>
-          <label class="block text-sm font-medium text-slate-600 mb-1.5">Description (optional)</label>
+          <label class="block text-sm font-medium text-slate-600 mb-1.5">{{ _('Description (optional)') }}</label>
           <input type="text" name="description" value="{{ board.description or '' }}"
                  class="w-full px-3 py-2 border border-surface-border rounded-lg focus:outline-none focus:border-primary">
         </div>
         <button type="submit"
                 class="px-4 py-2 text-sm font-medium bg-primary text-white rounded-lg hover:bg-primary-dark transition-colors">
-          Save template
+          {{ _('Save template') }}
         </button>
       </form>
     </div>

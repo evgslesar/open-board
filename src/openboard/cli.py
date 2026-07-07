@@ -35,6 +35,18 @@ def set_password(email: str, password: str) -> None:
     typer.echo(f"Password updated for {email}")
 
 
+@app.command("compile-translations")
+def compile_translations() -> None:
+    """Compile gettext .po files into .mo catalogs."""
+    from openboard.i18n import compile_translation_catalogs, locales_dir
+
+    count = compile_translation_catalogs()
+    if count == 0:
+        typer.echo(f"No catalogs compiled (check {locales_dir()})")
+    else:
+        typer.echo(f"Compiled {count} translation catalog(s)")
+
+
 @app.command("run")
 def run(host: str = "127.0.0.1", port: int = 8001) -> None:
     uvicorn.run(

@@ -54,12 +54,15 @@ def load_user_context(connection: Connection, user_id: int) -> RequestContext:
     ).first()
     if row is None or not row._mapping["is_active"]:
         raise AuthenticationError("User is not available")
+    mapping = row._mapping
+    raw_locale = mapping["locale"] if "locale" in mapping.keys() else None
     return RequestContext(
-        user_id=int(row._mapping["id"]),
-        user_name=row._mapping["name"],
-        user_email=row._mapping["email"],
-        is_admin=row._mapping["role"] == "admin",
-        avatar_color=row._mapping["avatar_color"],
+        user_id=int(mapping["id"]),
+        user_name=mapping["name"],
+        user_email=mapping["email"],
+        is_admin=mapping["role"] == "admin",
+        avatar_color=mapping["avatar_color"],
+        locale=raw_locale or "en",
     )
 
 

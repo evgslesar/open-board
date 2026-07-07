@@ -9,7 +9,7 @@
              @focus="open = true; if (query.trim()) fetchResults()"
              @keydown.escape="open = false"
              @keydown.slash.window.prevent="$refs.searchInput.focus()"
-             placeholder="Search... ( / )"
+             placeholder="{{ _('Search... ( / )') }}"
              class="w-full pl-9 pr-4 py-2 text-sm border border-surface-border rounded-lg focus:outline-none focus:border-primary bg-white">
     </div>
   </form>
@@ -18,10 +18,10 @@
        x-cloak
        class="absolute top-full left-0 right-0 mt-1 bg-white border border-surface-border rounded-xl shadow-lg overflow-hidden max-h-96 overflow-y-auto z-50">
     <template x-if="loading">
-      <div class="px-4 py-3 text-sm text-slate-400">Searching...</div>
+      <div class="px-4 py-3 text-sm text-slate-400">{{ _('Searching...') }}</div>
     </template>
     <template x-if="!loading && query.trim() && results.length === 0">
-      <div class="px-4 py-3 text-sm text-slate-400">No results found.</div>
+      <div class="px-4 py-3 text-sm text-slate-400">{{ _('No results found.') }}</div>
     </template>
     <template x-for="item in results" :key="item.type + '-' + item.id">
       <a :href="item.url" @click="open = false"
@@ -35,7 +35,7 @@
     </template>
     <a x-show="query.trim() && results.length > 0" :href="'/search?q=' + encodeURIComponent(query)"
        class="block px-4 py-2 text-xs text-center text-primary hover:bg-slate-50 font-medium">
-      View all results
+      {{ _('View all results') }}
     </a>
   </div>
 </div>

@@ -1,0 +1,842 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: Open Board 0.1.0\n"
+"Report-Msgid-Bugs-To: \n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=3; plural=(n%10==1 && n%100!=11 ? 0 : n%10>=2 && n%10<=4 && (n%100<10 || n%100>=20) ? 1 : 2);\n"
+"Language: ru\n"
+"Language-Team: \n"
+
+# ============================================================
+# Brand & general
+# ============================================================
+msgid "Open Board"
+msgstr "Open Board"
+
+msgid "Kanban task tracker"
+msgstr "Канбан-трекер задач"
+
+msgid "Login - Open Board"
+msgstr "Вход — Open Board"
+
+msgid "Go home"
+msgstr "На главную"
+
+# ============================================================
+# Auth / login
+# ============================================================
+msgid "Sign In"
+msgstr "Войти"
+
+msgid "Email"
+msgstr "Эл. почта"
+
+msgid "Password"
+msgstr "Пароль"
+
+msgid "you@example.com"
+msgstr "you@example.com"
+
+msgid "Invalid email or password"
+msgstr "Неверная эл. почта или пароль"
+
+msgid "Language"
+msgstr "Язык"
+
+msgid "English"
+msgstr "English"
+
+msgid "Русский"
+msgstr "Русский"
+
+# ============================================================
+# Navigation (sidebar)
+# ============================================================
+msgid "Dashboard"
+msgstr "Дашборд"
+
+msgid "Notifications"
+msgstr "Уведомления"
+
+msgid "Activity"
+msgstr "Активность"
+
+msgid "Statistics"
+msgstr "Статистика"
+
+msgid "Templates"
+msgstr "Шаблоны"
+
+msgid "My Boards"
+msgstr "Мои доски"
+
+msgid "Admin"
+msgstr "Администрирование"
+
+msgid "Users"
+msgstr "Пользователи"
+
+msgid "Archive"
+msgstr "Архив"
+
+msgid "Profile"
+msgstr "Профиль"
+
+msgid "Logout"
+msgstr "Выйти"
+
+msgid "Open menu"
+msgstr "Открыть меню"
+
+msgid "Close menu"
+msgstr "Закрыть меню"
+
+# ============================================================
+# Header / search / notifications bell
+# ============================================================
+msgid "Search... ( / )"
+msgstr "Поиск… ( / )"
+
+msgid "Searching..."
+msgstr "Поиск…"
+
+msgid "No results found."
+msgstr "Ничего не найдено."
+
+msgid "View all results"
+msgstr "Все результаты"
+
+msgid "Mark all read"
+msgstr "Отметить все прочитанными"
+
+msgid "Loading..."
+msgstr "Загрузка…"
+
+msgid "No notifications"
+msgstr "Нет уведомлений"
+
+msgid "View all"
+msgstr "Показать все"
+
+msgid "Dismiss"
+msgstr "Закрыть"
+
+# ============================================================
+# Dashboard
+# ============================================================
+msgid "Welcome back, %(name)s"
+msgstr "С возвращением, %(name)s"
+
+msgid "Create Board"
+msgstr "Создать доску"
+
+msgid "My Cards (In Progress)"
+msgstr "Мои карточки (в работе)"
+
+msgid "Overdue"
+msgstr "Просрочено"
+
+msgid "Completed This Week"
+msgstr "Завершено за неделю"
+
+msgid "No boards yet"
+msgstr "Досок пока нет"
+
+msgid "Create your first board to get started"
+msgstr "Создайте свою первую доску, чтобы начать"
+
+msgid "Recent Activity"
+msgstr "Недавняя активность"
+
+msgid "columns"
+msgstr "колонок"
+
+msgid "cards"
+msgstr "карточек"
+
+# ============================================================
+# Board view (Kanban)
+# ============================================================
+msgid "Board"
+msgstr "Доска"
+
+msgid "Calendar"
+msgstr "Календарь"
+
+msgid "Watching"
+msgstr "Отслеживается"
+
+msgid "Watch"
+msgstr "Отслеживать"
+
+msgid "Add Column"
+msgstr "Добавить колонку"
+
+msgid "Settings"
+msgstr "Настройки"
+
+msgid "Filter cards..."
+msgstr "Фильтр карточек…"
+
+msgid "All assignees"
+msgstr "Все исполнители"
+
+msgid "Unassigned"
+msgstr "Без исполнителя"
+
+msgid "All labels"
+msgstr "Все метки"
+
+msgid "All priorities"
+msgstr "Все приоритеты"
+
+msgid "Urgent"
+msgstr "Срочный"
+
+msgid "High"
+msgstr "Высокий"
+
+msgid "Medium"
+msgstr "Средний"
+
+msgid "Low"
+msgstr "Низкий"
+
+msgid "None"
+msgstr "Нет"
+
+msgid "All due dates"
+msgstr "Все сроки"
+
+msgid "Due today"
+msgstr "Сегодня"
+
+msgid "Due this week"
+msgstr "На этой неделе"
+
+msgid "No due date"
+msgstr "Без срока"
+
+msgid "Active"
+msgstr "Активные"
+
+msgid "Completed"
+msgstr "Завершённые"
+
+msgid "All statuses"
+msgstr "Все статусы"
+
+msgid "Clear filters"
+msgstr "Сбросить фильтры"
+
+msgid "Delete column and all its cards?"
+msgstr "Удалить колонку и все её карточки?"
+
+msgid "Untouched for over 2 weeks"
+msgstr "Без изменений более 2 недель"
+
+msgid "Add card"
+msgstr "Добавить карточку"
+
+msgid "Card title..."
+msgstr "Название карточки…"
+
+msgid "Add"
+msgstr "Добавить"
+
+msgid "Cancel"
+msgstr "Отмена"
+
+msgid "Column name"
+msgstr "Название колонки"
+
+msgid "Color:"
+msgstr "Цвет:"
+
+msgid "WIP:"
+msgstr "Лимит:"
+
+msgid "Create"
+msgstr "Создать"
+
+msgid "Add column"
+msgstr "Добавить колонку"
+
+msgid "Labels"
+msgstr "Метки"
+
+msgid "New label"
+msgstr "Новая метка"
+
+# ============================================================
+# Card modal
+# ============================================================
+msgid "Done"
+msgstr "Готово"
+
+msgid "Description"
+msgstr "Описание"
+
+msgid "No description"
+msgstr "Нет описания"
+
+msgid "Edit"
+msgstr "Изменить"
+
+msgid "Save"
+msgstr "Сохранить"
+
+msgid "No labels"
+msgstr "Нет меток"
+
+msgid "Edit labels"
+msgstr "Изменить метки"
+
+msgid "Voting"
+msgstr "Голосование"
+
+msgid "votes"
+msgstr "голосов"
+
+msgid "Voted"
+msgstr "Проголосовал"
+
+msgid "Vote"
+msgstr "Голосовать"
+
+msgid "Delete this checklist?"
+msgstr "Удалить этот чек-лист?"
+
+msgid "Delete"
+msgstr "Удалить"
+
+msgid "Add an item..."
+msgstr "Добавить пункт…"
+
+msgid "New checklist name..."
+msgstr "Название чек-листа…"
+
+msgid "Checklist"
+msgstr "Чек-лист"
+
+msgid "+ Add Checklist"
+msgstr "+ Добавить чек-лист"
+
+msgid "Attachments"
+msgstr "Вложения"
+
+msgid "Cover"
+msgstr "Обложка"
+
+msgid "Delete attachment?"
+msgstr "Удалить вложение?"
+
+msgid "Attach file"
+msgstr "Прикрепить файл"
+
+msgid "Comments"
+msgstr "Комментарии"
+
+msgid "Delete comment?"
+msgstr "Удалить комментарий?"
+
+msgid "Write a comment... Use @Name to mention"
+msgstr "Напишите комментарий… Используйте @Имя для упоминания"
+
+msgid "Comment"
+msgstr "Комментарий"
+
+msgid "Watch card"
+msgstr "Отслеживать карточку"
+
+msgid "Assignee"
+msgstr "Исполнитель"
+
+msgid "Priority"
+msgstr "Приоритет"
+
+msgid "Due Date"
+msgstr "Срок"
+
+msgid "Mark Incomplete"
+msgstr "Снять отметку «Готово»"
+
+msgid "Mark Complete"
+msgstr "Отметить готовой"
+
+msgid "Remove Cover"
+msgstr "Убрать обложку"
+
+
+msgid "Delete this card permanently?"
+msgstr "Удалить эту карточку навсегда?"
+
+# ============================================================
+# Board form
+# ============================================================
+
+msgid "Edit Board"
+msgstr "Изменить доску"
+
+msgid "Name"
+msgstr "Название"
+
+msgid "e.g. Product Development"
+msgstr "напр. Разработка продукта"
+
+msgid "What is this board about?"
+msgstr "О чём эта доска?"
+
+msgid "Background color (optional)"
+msgstr "Цвет фона (необязательно)"
+
+msgid "Choose a background color for the board header"
+msgstr "Выберите цвет фона для заголовка доски"
+
+msgid "Board options"
+msgstr "Параметры доски"
+
+msgid "Allow voting on cards"
+msgstr "Разрешить голосование по карточкам"
+
+msgid "Card aging — fade cards untouched for over a week"
+msgstr "Старение карточек — приглушать карточки без изменений больше недели"
+
+msgid "Export"
+msgstr "Экспорт"
+
+msgid "Download a copy of this board for backup or migration."
+msgstr "Скачать копию этой доски для резервной копии или переноса."
+
+msgid "Export JSON"
+msgstr "Экспорт JSON"
+
+msgid "Export CSV"
+msgstr "Экспорт CSV"
+
+msgid "Save as template"
+msgstr "Сохранить как шаблон"
+
+msgid "Template name"
+msgstr "Название шаблона"
+
+msgid "Description (optional)"
+msgstr "Описание (необязательно)"
+
+msgid "Save template"
+msgstr "Сохранить шаблон"
+
+# ============================================================
+# Calendar view
+# ============================================================
+msgid "Mon"
+msgstr "Пн"
+
+msgid "Tue"
+msgstr "Вт"
+
+msgid "Wed"
+msgstr "Ср"
+
+msgid "Thu"
+msgstr "Чт"
+
+msgid "Fri"
+msgstr "Пт"
+
+msgid "Sat"
+msgstr "Сб"
+
+msgid "Sun"
+msgstr "Вс"
+
+# ============================================================
+# Templates page
+# ============================================================
+msgid "Board Templates"
+msgstr "Шаблоны досок"
+
+msgid "Start from a preset or import a board from JSON"
+msgstr "Начните с пресета или импортируйте доску из JSON"
+
+msgid "Import board"
+msgstr "Импорт доски"
+
+msgid "JSON file"
+msgstr "JSON-файл"
+
+msgid "Import"
+msgstr "Импортировать"
+
+msgid "Available templates"
+msgstr "Доступные шаблоны"
+
+msgid "Built-in"
+msgstr "Встроенный"
+
+msgid "Board name (optional)"
+msgstr "Название доски (необязательно)"
+
+msgid "Create board"
+msgstr "Создать доску"
+
+msgid "No templates yet. Save a board as a template from its settings page."
+msgstr "Шаблонов пока нет. Сохраните доску как шаблон на странице её настроек."
+
+# ============================================================
+# Users
+# ============================================================
+msgid "Manage team members"
+msgstr "Управление участниками команды"
+
+msgid "Add user"
+msgstr "Добавить пользователя"
+
+msgid "Role"
+msgstr "Роль"
+
+msgid "Status"
+msgstr "Статус"
+
+msgid "Actions"
+msgstr "Действия"
+
+msgid "(you)"
+msgstr "(вы)"
+
+msgid "Disabled"
+msgstr "Отключён"
+
+msgid "Disable"
+msgstr "Отключить"
+
+msgid "Enable"
+msgstr "Включить"
+
+msgid "Deactivate %(name)s? They will no longer be able to log in."
+msgstr "Отключить %(name)s? Он больше не сможет войти."
+
+msgid "Create User"
+msgstr "Создать пользователя"
+
+msgid "Edit User"
+msgstr "Изменить пользователя"
+
+msgid "Full name"
+msgstr "Полное имя"
+
+msgid "Initial password"
+msgstr "Начальный пароль"
+
+msgid "Member"
+msgstr "Участник"
+
+msgid "Inactive users cannot log in"
+msgstr "Отключённые пользователи не могут войти"
+
+msgid "Reset password"
+msgstr "Сбросить пароль"
+
+msgid "New password"
+msgstr "Новый пароль"
+
+# ============================================================
+# Profile
+# ============================================================
+
+msgid "Avatar color"
+msgstr "Цвет аватара"
+
+msgid "Shown next to your name and comments"
+msgstr "Отображается рядом с вашим именем и в комментариях"
+
+msgid "Bio"
+msgstr "О себе"
+
+msgid "Tell the team a bit about yourself"
+msgstr "Расскажите команде немного о себе"
+
+msgid "Save profile"
+msgstr "Сохранить профиль"
+
+msgid "Change password"
+msgstr "Сменить пароль"
+
+msgid "Current password"
+msgstr "Текущий пароль"
+
+msgid "Password updated."
+msgstr "Пароль обновлён."
+
+msgid "Update password"
+msgstr "Обновить пароль"
+
+msgid "Preferences"
+msgstr "Настройки"
+
+msgid "Email notifications for mentions, assignments and comments"
+msgstr "Уведомления на почту об упоминаниях, назначениях и комментариях"
+
+msgid "Save preferences"
+msgstr "Сохранить настройки"
+
+msgid "Interface language"
+msgstr "Язык интерфейса"
+
+# ============================================================
+# Search
+# ============================================================
+msgid "Search: %(query)s — Open Board"
+msgstr "Поиск: %(query)s — Open Board"
+
+msgid "Search results"
+msgstr "Результаты поиска"
+
+msgid "No results for «%(query)s»."
+msgstr "Нет результатов для «%(query)s»."
+
+msgid "1 result for «%(query)s»."
+msgstr "1 результат для «%(query)s»."
+
+msgid "%(count)s results for «%(query)s»."
+msgstr "%(count)s результатов для «%(query)s»."
+
+msgid "Refine search..."
+msgstr "Уточните поиск…"
+
+# ============================================================
+# Notifications page
+# ============================================================
+msgid "%(count)s unread"
+msgstr "%(count)s непрочитанных"
+
+msgid "All caught up"
+msgstr "Всё прочитано"
+
+msgid "Mark all as read"
+msgstr "Отметить все прочитанными"
+
+msgid "Open"
+msgstr "Открыть"
+
+msgid "Mark read"
+msgstr "Прочитать"
+
+msgid "You're all caught up. No notifications."
+msgstr "Вы всё прочитали. Нет уведомлений."
+
+msgid "No notifications yet."
+msgstr "Уведомлений пока нет."
+
+# ============================================================
+# Activity
+# ============================================================
+msgid "Activity Feed"
+msgstr "Лента активности"
+
+msgid "Recent actions across all your boards"
+msgstr "Недавние действия по всем вашим доскам"
+
+msgid "No activity yet. Actions you and your team take will show up here."
+msgstr "Активности пока нет. Действия ваши и вашей команды появятся здесь."
+
+msgid "Today"
+msgstr "Сегодня"
+
+msgid "Yesterday"
+msgstr "Вчера"
+
+msgid "Load more"
+msgstr "Загрузить ещё"
+
+# ============================================================
+# Statistics
+# ============================================================
+
+msgid "Overview for boards you can access."
+msgstr "Обзор по доступным вам доскам."
+
+msgid "Total cards"
+msgstr "Всего карточек"
+
+msgid "In progress"
+msgstr "В работе"
+
+msgid "Avg. cycle time"
+msgstr "Среднее время цикла"
+
+msgid "%(count)s days"
+msgstr "%(count)s дн."
+
+msgid "Activity by day"
+msgstr "Активность по дням"
+
+msgid "Top actions"
+msgstr "Популярные действия"
+
+msgid "Throughput (weekly)"
+msgstr "Пропускная способность (за неделю)"
+
+msgid "Cards by column"
+msgstr "Карточки по колонкам"
+
+msgid "Cards by priority"
+msgstr "Карточки по приоритету"
+
+msgid "Board progress"
+msgstr "Прогресс доски"
+
+msgid "Cumulative flow (14 days)"
+msgstr "Кумулятивный поток (14 дней)"
+
+msgid "Cards by assignee"
+msgstr "Карточки по исполнителям"
+
+msgid "No assigned cards yet"
+msgstr "Назначенных карточек пока нет"
+
+# ============================================================
+# Archive
+# ============================================================
+msgid "Archived boards, columns and cards"
+msgstr "Архивные доски, колонки и карточки"
+
+msgid "Boards"
+msgstr "Доски"
+
+msgid "Columns"
+msgstr "Колонки"
+
+msgid "Cards"
+msgstr "Карточки"
+
+msgid "Restore"
+msgstr "Восстановить"
+
+msgid "No archived boards"
+msgstr "Архивных досок нет"
+
+msgid "in %(board)s"
+msgstr "в %(board)s"
+
+msgid "No archived columns"
+msgstr "Архивных колонок нет"
+
+msgid "No archived cards"
+msgstr "Архивных карточек нет"
+
+# ============================================================
+# Python-side: toasts and error messages
+# ============================================================
+msgid "Name required"
+msgstr "Название обязательно"
+
+msgid "Board created"
+msgstr "Доска создана"
+
+msgid "Board not found"
+msgstr "Доска не найдена"
+
+msgid "Card not found"
+msgstr "Карточка не найдена"
+
+msgid "User not found"
+msgstr "Пользователь не найден"
+
+msgid "Access denied"
+msgstr "Доступ запрещён"
+
+msgid "Board updated"
+msgstr "Доска обновлена"
+
+msgid "Board archived"
+msgstr "Доска в архиве"
+
+msgid "Template name is required"
+msgstr "Название шаблона обязательно"
+
+msgid "Template \"{name}\" saved"
+msgstr "Шаблон «{name}» сохранён"
+
+msgid "Choose a JSON file to import"
+msgstr "Выберите JSON-файл для импорта"
+
+msgid "Invalid JSON file"
+msgstr "Некорректный JSON-файл"
+
+msgid "Board imported"
+msgstr "Доска импортирована"
+
+msgid "Board created from template"
+msgstr "Доска создана из шаблона"
+
+msgid "Card completed"
+msgstr "Карточка завершена"
+
+msgid "Card reopened"
+msgstr "Карточка открыта снова"
+
+msgid "Card archived"
+msgstr "Карточка в архиве"
+
+msgid "Vote added"
+msgstr "Голос учтён"
+
+msgid "All fields are required"
+msgstr "Все поля обязательны"
+
+msgid "Email {email} is already taken"
+msgstr "Эл. почта {email} уже занята"
+
+msgid "User {name} created"
+msgstr "Пользователь {name} создан"
+
+msgid "Name and email are required"
+msgstr "Имя и эл. почта обязательны"
+
+msgid "User updated"
+msgstr "Пользователь обновлён"
+
+msgid "Password reset"
+msgstr "Пароль сброшен"
+
+msgid "Board restored"
+msgstr "Доска восстановлена"
+
+msgid "Column restored"
+msgstr "Колонка восстановлена"
+
+msgid "Card restored"
+msgstr "Карточка восстановлена"
+
+msgid "Profile saved"
+msgstr "Профиль сохранён"
+
+msgid "Current password is incorrect"
+msgstr "Текущий пароль неверен"
+
+msgid "New password cannot be empty"
+msgstr "Новый пароль не может быть пустым"
+
+msgid "Preferences saved"
+msgstr "Настройки сохранены"
+
+msgid "Activity: {name}"
+msgstr "Активность: {name}"
+
+msgid "Recent actions on this board"
+msgstr "Недавние действия на этой доске"
+
+msgid "Recent actions on {name}"
+msgstr "Недавние действия на {name}"
+
+msgid "Statistics: {name}"
+msgstr "Статистика: {name}"
+
+msgid "Personal metrics across shared boards."
+msgstr "Личные метрики по общим доскам."
+
+msgid "Board metrics and flow."
+msgstr "Метрики и поток доски."

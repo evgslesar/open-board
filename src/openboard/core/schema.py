@@ -41,6 +41,7 @@ def system_tables(metadata: MetaData) -> None:
         Column("role", String(20), nullable=False, default="member"),  # admin / member
         Column("email_notifications", Boolean, default=False, nullable=False),
         Column("dark_mode", Boolean, default=False, nullable=False),
+        Column("locale", String(8), nullable=False, default="en"),
         Column("created_at", DateTime, default=utcnow, nullable=False),
     )
 

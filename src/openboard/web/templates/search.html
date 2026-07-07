@@ -1,19 +1,19 @@
 {% extends "base.html" %}
 
-{% block title %}Search: {{ query }} — Open Board{% endblock %}
+{% block title %}{{ _('Search: %(query)s — Open Board')|format(query=query) }}{% endblock %}
 
 {% block content %}
 <div class="space-y-6">
   <div class="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
     <div>
-      <h1 class="text-2xl font-semibold text-primary-dark">Search results</h1>
+      <h1 class="text-2xl font-semibold text-primary-dark">{{ _('Search results') }}</h1>
       <p class="text-sm text-slate-500 mt-1">
         {% if total == 0 %}
-        No results for «{{ query }}».
+        {{ _('No results for «%(query)s».')|format(query=query) }}
         {% elif total == 1 %}
-        1 result for «{{ query }}».
+        {{ _('1 result for «%(query)s».')|format(query=query) }}
         {% else %}
-        {{ total }} results for «{{ query }}».
+        {{ _('%(count)s results for «%(query)s».')|format(count=total, query=query) }}
         {% endif %}
       </p>
     </div>
@@ -23,7 +23,7 @@
           <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-5.197-5.197m0 0A7.5 7.5 0 105.196 5.196a7.5 7.5 0 0010.607 10.607z"/>
         </svg>
         <input type="search" name="q" value="{{ query }}" autofocus
-               placeholder="Refine search..."
+               placeholder="{{ _('Refine search...') }}"
                class="w-full pl-9 pr-4 py-2 text-sm border border-surface-border rounded-lg focus:outline-none focus:border-primary bg-white">
       </div>
     </form>

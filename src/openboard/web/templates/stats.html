@@ -1,14 +1,14 @@
 {% extends "base.html" %}
 {% set active_section = 'stats' %}
 
-{% block title %}{{ page_title or "Statistics" }} — Open Board{% endblock %}
+{% block title %}{{ page_title or _('Statistics') }} — Open Board{% endblock %}
 
 {% block content %}
 <div class="space-y-6" x-data="statsPage()" x-init="init()">
   <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
     <div>
-      <h1 class="text-2xl font-semibold text-primary-dark">{{ page_title or "Statistics" }}</h1>
-      <p class="text-sm text-slate-500 mt-1">{{ page_subtitle or "Overview for boards you can access." }}</p>
+      <h1 class="text-2xl font-semibold text-primary-dark">{{ page_title or _('Statistics') }}</h1>
+      <p class="text-sm text-slate-500 mt-1">{{ page_subtitle or _('Overview for boards you can access.') }}</p>
     </div>
     {% if board_links %}
     <div class="flex flex-wrap gap-2">
@@ -24,66 +24,66 @@
 
   <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
     <div class="bg-surface-card border border-surface-border rounded-xl p-4">
-      <p class="text-xs font-medium text-slate-400 uppercase tracking-wide">Total cards</p>
+      <p class="text-xs font-medium text-slate-400 uppercase tracking-wide">{{ _('Total cards') }}</p>
       <p class="num text-3xl font-semibold text-primary-dark mt-2">{{ summary.total_cards }}</p>
     </div>
     <div class="bg-surface-card border border-surface-border rounded-xl p-4">
-      <p class="text-xs font-medium text-slate-400 uppercase tracking-wide">In progress</p>
+      <p class="text-xs font-medium text-slate-400 uppercase tracking-wide">{{ _('In progress') }}</p>
       <p class="num text-3xl font-semibold text-blue-600 mt-2">{{ summary.in_progress }}</p>
     </div>
     <div class="bg-surface-card border border-surface-border rounded-xl p-4">
-      <p class="text-xs font-medium text-slate-400 uppercase tracking-wide">Completed</p>
+      <p class="text-xs font-medium text-slate-400 uppercase tracking-wide">{{ _('Completed') }}</p>
       <p class="num text-3xl font-semibold text-emerald-600 mt-2">{{ summary.completed }}</p>
     </div>
     <div class="bg-surface-card border border-surface-border rounded-xl p-4">
-      <p class="text-xs font-medium text-slate-400 uppercase tracking-wide">Overdue</p>
+      <p class="text-xs font-medium text-slate-400 uppercase tracking-wide">{{ _('Overdue') }}</p>
       <p class="num text-3xl font-semibold text-rose-600 mt-2">{{ summary.overdue }}</p>
     </div>
   </div>
 
   {% if avg_cycle_time_days is not none %}
   <div class="bg-surface-card border border-surface-border rounded-xl p-4">
-    <p class="text-xs font-medium text-slate-400 uppercase tracking-wide">Avg. cycle time</p>
-    <p class="num text-2xl font-semibold text-primary-dark mt-1">{{ avg_cycle_time_days }} days</p>
+    <p class="text-xs font-medium text-slate-400 uppercase tracking-wide">{{ _('Avg. cycle time') }}</p>
+    <p class="num text-2xl font-semibold text-primary-dark mt-1">{{ _('%(count)s days')|format(count=avg_cycle_time_days) }}</p>
   </div>
   {% endif %}
 
   <div class="grid gap-6 lg:grid-cols-2">
     <section class="bg-surface-card border border-surface-border rounded-xl p-4">
-      <h2 class="font-medium text-slate-700 mb-4">Activity by day</h2>
+      <h2 class="font-medium text-slate-700 mb-4">{{ _('Activity by day') }}</h2>
       <canvas id="chart-daily" height="200"></canvas>
     </section>
     <section class="bg-surface-card border border-surface-border rounded-xl p-4">
-      <h2 class="font-medium text-slate-700 mb-4">Top actions</h2>
+      <h2 class="font-medium text-slate-700 mb-4">{{ _('Top actions') }}</h2>
       <canvas id="chart-actions" height="200"></canvas>
     </section>
     <section class="bg-surface-card border border-surface-border rounded-xl p-4 lg:col-span-2">
-      <h2 class="font-medium text-slate-700 mb-4">Throughput (weekly)</h2>
+      <h2 class="font-medium text-slate-700 mb-4">{{ _('Throughput (weekly)') }}</h2>
       <canvas id="chart-throughput" height="120"></canvas>
     </section>
     <section class="bg-surface-card border border-surface-border rounded-xl p-4">
-      <h2 class="font-medium text-slate-700 mb-4">Cards by column</h2>
+      <h2 class="font-medium text-slate-700 mb-4">{{ _('Cards by column') }}</h2>
       <canvas id="chart-columns" height="200"></canvas>
     </section>
     <section class="bg-surface-card border border-surface-border rounded-xl p-4">
-      <h2 class="font-medium text-slate-700 mb-4">Cards by priority</h2>
+      <h2 class="font-medium text-slate-700 mb-4">{{ _('Cards by priority') }}</h2>
       <canvas id="chart-priority" height="200"></canvas>
     </section>
     {% if show_board_progress %}
     <section class="bg-surface-card border border-surface-border rounded-xl p-4">
-      <h2 class="font-medium text-slate-700 mb-4">Board progress</h2>
+      <h2 class="font-medium text-slate-700 mb-4">{{ _('Board progress') }}</h2>
       <canvas id="chart-progress" height="200"></canvas>
     </section>
     {% endif %}
     {% if show_cfd %}
     <section class="bg-surface-card border border-surface-border rounded-xl p-4 lg:col-span-2">
-      <h2 class="font-medium text-slate-700 mb-4">Cumulative flow (14 days)</h2>
+      <h2 class="font-medium text-slate-700 mb-4">{{ _('Cumulative flow (14 days)') }}</h2>
       <canvas id="chart-cfd" height="140"></canvas>
     </section>
     {% endif %}
     <section class="bg-surface-card border border-surface-border rounded-xl overflow-hidden">
       <div class="px-4 py-3 border-b border-surface-border">
-        <h2 class="font-medium text-slate-700">Cards by assignee</h2>
+        <h2 class="font-medium text-slate-700">{{ _('Cards by assignee') }}</h2>
       </div>
       <div class="divide-y divide-surface-border">
         {% for row in by_assignee %}
@@ -96,7 +96,7 @@
           <span class="num text-sm font-medium text-primary-dark">{{ row.count }}</span>
         </div>
         {% else %}
-        <p class="px-4 py-6 text-sm text-slate-400 text-center">No assigned cards yet</p>
+        <p class="px-4 py-6 text-sm text-slate-400 text-center">{{ _('No assigned cards yet') }}</p>
         {% endfor %}
       </div>
     </section>
