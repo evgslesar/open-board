@@ -8,21 +8,22 @@
   </h1>
 
   {% if error %}
-  <div class="bg-rose-50 border border-rose-200 text-rose-700 rounded-lg px-4 py-3 mb-4 text-sm">{{ error }}</div>
+  <div data-testid="form-error" class="bg-rose-50 border border-rose-200 text-rose-700 rounded-lg px-4 py-3 mb-4 text-sm">{{ error }}</div>
   {% endif %}
 
   <form method="post" action="{{ '/boards/new' if is_new else '/boards/' ~ board.slug ~ '/edit' }}"
+        data-testid="board-form"
         class="bg-surface-card border border-surface-border rounded-xl p-6 space-y-4">
     <div>
       <label class="block text-sm font-medium text-slate-600 mb-1.5">{{ _('Name') }}</label>
-      <input type="text" name="name" required value="{{ board.name or '' }}"
+      <input type="text" name="name" data-testid="field-name" required value="{{ board.name or '' }}"
              class="w-full px-3 py-2 border border-surface-border rounded-lg focus:outline-none focus:border-primary"
              placeholder="{{ _('e.g. Product Development') }}">
     </div>
 
     <div>
       <label class="block text-sm font-medium text-slate-600 mb-1.5">{{ _('Description') }}</label>
-      <textarea name="description" rows="3"
+      <textarea name="description" data-testid="field-description" rows="3"
                 class="w-full px-3 py-2 border border-surface-border rounded-lg focus:outline-none focus:border-primary resize-none"
                 placeholder="{{ _('What is this board about?') }}">{{ board.description or '' }}</textarea>
     </div>
@@ -30,7 +31,7 @@
     <div>
       <label class="block text-sm font-medium text-slate-600 mb-1.5">{{ _('Background color (optional)') }}</label>
       <div class="flex items-center gap-3">
-        <input type="color" name="background_color" value="{{ board.background_color or '#1E3A8A' }}"
+        <input type="color" name="background_color" data-testid="field-background_color" value="{{ board.background_color or '#1E3A8A' }}"
                class="w-10 h-10 rounded cursor-pointer">
         <span class="text-sm text-slate-400">{{ _('Choose a background color for the board header') }}</span>
       </div>
@@ -39,13 +40,13 @@
     <fieldset class="space-y-2 pt-1">
       <legend class="block text-sm font-medium text-slate-600 mb-1.5">{{ _('Board options') }}</legend>
       <label class="flex items-center gap-3 cursor-pointer">
-        <input type="checkbox" name="voting_enabled" value="1"
-               {{ 'checked' if board.voting_enabled is undefined or board.voting_enabled else '' }}
+        <input type="checkbox" name="voting_enabled" data-testid="field-voting_enabled" value="1"
+               {{ 'checked' if (is_new and board.voting_enabled is undefined) or board.voting_enabled else '' }}
                class="w-4 h-4 rounded border-surface-border text-primary focus:ring-primary">
         <span class="text-sm text-slate-600">{{ _('Allow voting on cards') }}</span>
       </label>
       <label class="flex items-center gap-3 cursor-pointer">
-        <input type="checkbox" name="card_aging_enabled" value="1"
+        <input type="checkbox" name="card_aging_enabled" data-testid="field-card_aging_enabled" value="1"
                {{ 'checked' if board.card_aging_enabled else '' }}
                class="w-4 h-4 rounded border-surface-border text-primary focus:ring-primary">
         <span class="text-sm text-slate-600">{{ _('Card aging — fade cards untouched for over a week') }}</span>
@@ -53,11 +54,11 @@
     </fieldset>
 
     <div class="flex items-center gap-3 pt-2">
-      <button type="submit"
+      <button type="submit" data-testid="save"
               class="px-5 py-2 bg-primary text-white font-medium rounded-lg hover:bg-primary-dark transition-colors">
         {% if is_new %}{{ _('Create') }}{% else %}{{ _('Save') }}{% endif %}
       </button>
-      <a href="{{ '/' if is_new else '/boards/' ~ board.slug }}"
+      <a href="{{ '/' if is_new else '/boards/' ~ board.slug }}" data-testid="cancel"
          class="px-5 py-2 text-slate-500 hover:text-slate-700">{{ _('Cancel') }}</a>
     </div>
   </form>
@@ -68,11 +69,11 @@
       <h2 class="text-sm font-semibold uppercase tracking-wider text-slate-400 mb-3">{{ _('Export') }}</h2>
       <p class="text-sm text-slate-500 mb-3">{{ _('Download a copy of this board for backup or migration.') }}</p>
       <div class="flex flex-wrap gap-2">
-        <a href="/boards/{{ board.slug }}/export?format=json"
+        <a href="/boards/{{ board.slug }}/export?format=json" data-testid="export-json"
            class="px-4 py-2 text-sm font-medium bg-white border border-surface-border rounded-lg hover:border-primary hover:text-primary transition-colors">
           {{ _('Export JSON') }}
         </a>
-        <a href="/boards/{{ board.slug }}/export?format=csv"
+        <a href="/boards/{{ board.slug }}/export?format=csv" data-testid="export-csv"
            class="px-4 py-2 text-sm font-medium bg-white border border-surface-border rounded-lg hover:border-primary hover:text-primary transition-colors">
           {{ _('Export CSV') }}
         </a>
@@ -81,22 +82,42 @@
 
     <div class="bg-surface-card border border-surface-border rounded-xl p-6">
       <h2 class="text-sm font-semibold uppercase tracking-wider text-slate-400 mb-3">{{ _('Save as template') }}</h2>
-      <form method="post" action="/boards/{{ board.slug }}/save-template" class="space-y-3">
+      <form method="post" action="/boards/{{ board.slug }}/save-template" data-testid="save-template-form" class="space-y-3">
         <div>
           <label class="block text-sm font-medium text-slate-600 mb-1.5">{{ _('Template name') }}</label>
-          <input type="text" name="name" required value="{{ board.name }} Template"
+          <input type="text" name="name" data-testid="field-template-name" required value="{{ board.name }} Template"
                  class="w-full px-3 py-2 border border-surface-border rounded-lg focus:outline-none focus:border-primary">
         </div>
         <div>
           <label class="block text-sm font-medium text-slate-600 mb-1.5">{{ _('Description (optional)') }}</label>
-          <input type="text" name="description" value="{{ board.description or '' }}"
+          <input type="text" name="description" data-testid="field-template-description" value="{{ board.description or '' }}"
                  class="w-full px-3 py-2 border border-surface-border rounded-lg focus:outline-none focus:border-primary">
         </div>
-        <button type="submit"
+        <button type="submit" data-testid="save-template"
                 class="px-4 py-2 text-sm font-medium bg-primary text-white rounded-lg hover:bg-primary-dark transition-colors">
           {{ _('Save template') }}
         </button>
       </form>
+    </div>
+
+    <div class="bg-surface-card border border-rose-200 rounded-xl p-6">
+      <h2 class="text-sm font-semibold uppercase tracking-wider text-rose-400 mb-3">{{ _('Danger zone') }}</h2>
+      <p class="text-sm text-slate-500 mb-3">{{ _('Archive moves the board to the archive (restorable). Delete removes it permanently.') }}</p>
+      <div class="flex flex-wrap gap-2">
+        <form method="post" action="/boards/{{ board.slug }}/archive" data-testid="archive-board" class="inline">
+          <button type="submit"
+                  class="px-4 py-2 text-sm font-medium bg-white border border-surface-border rounded-lg hover:border-rose-400 hover:text-rose-500 transition-colors">
+            {{ _('Archive board') }}
+          </button>
+        </form>
+        <form method="post" action="/boards/{{ board.slug }}/delete" data-testid="delete-board"
+              onsubmit="return confirm('{{ _('Delete this board permanently? All columns and cards will be lost.') }}')">
+          <button type="submit"
+                  class="px-4 py-2 text-sm font-medium bg-rose-50 text-rose-600 border border-rose-200 rounded-lg hover:bg-rose-100 transition-colors">
+            {{ _('Delete board') }}
+          </button>
+        </form>
+      </div>
     </div>
   </div>
   {% endif %}

@@ -17,7 +17,7 @@
       </p>
     </div>
     {% if unread_count %}
-    <form method="post" action="/notifications/read-all">
+    <form method="post" action="/notifications/read-all" data-testid="mark-all-read">
       <button type="submit" class="px-3 py-1.5 text-sm font-medium text-primary border border-primary/30 rounded-lg hover:bg-primary/5">
         {{ _('Mark all as read') }}
       </button>
@@ -25,21 +25,21 @@
     {% endif %}
   </div>
 
-  <div class="bg-surface-card border border-surface-border rounded-xl overflow-hidden divide-y divide-surface-border">
+  <div class="bg-surface-card border border-surface-border rounded-xl overflow-hidden divide-y divide-surface-border" data-testid="notifications-list">
     {% for n in notifications %}
-    <div class="flex items-start gap-3 px-4 py-4 {{ 'bg-primary/5' if not n.read else '' }}">
+    <div class="flex items-start gap-3 px-4 py-4 {{ 'bg-primary/5' if not n.read else '' }}" data-testid="notification" data-notification-id="{{ n.id }}">
       <div class="w-9 h-9 rounded-full flex items-center justify-center text-sm font-semibold text-primary-dark shrink-0"
            style="background-color: {{ n.actor_color or '#6B7280' }}">
         {{ (n.actor_name or '?')[0] }}
       </div>
       <div class="flex-1 min-w-0">
-        <p class="text-sm text-slate-700">{{ n.text }}</p>
+        <p data-testid="notification-text" class="text-sm text-slate-700">{{ n.text }}</p>
         <p class="text-xs text-slate-400 mt-1">{{ n.time_ago }}</p>
       </div>
       <div class="flex items-center gap-2 shrink-0">
-        <a href="{{ n.url }}" class="px-3 py-1.5 text-xs font-medium text-primary hover:bg-primary/5 rounded-lg">{{ _('Open') }}</a>
+        <a href="{{ n.url }}" data-testid="notification-open" class="px-3 py-1.5 text-xs font-medium text-primary hover:bg-primary/5 rounded-lg">{{ _('Open') }}</a>
         {% if not n.read %}
-        <form method="post" action="/notifications/{{ n.id }}/read">
+        <form method="post" action="/notifications/{{ n.id }}/read" data-testid="mark-read">
           <button type="submit" class="px-3 py-1.5 text-xs text-slate-400 hover:text-slate-600 rounded-lg">{{ _('Mark read') }}</button>
         </form>
         {% endif %}

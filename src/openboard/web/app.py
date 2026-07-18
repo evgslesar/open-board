@@ -574,6 +574,9 @@ def create_app() -> FastAPI:
 
     @app.exception_handler(AuthenticationError)
     async def on_auth_error(request: Request, _exc: AuthenticationError):
+        # Drop a stale session (e.g. deactivated user) so the login page
+        # does not immediately bounce back into the same dead cookie.
+        request.session.clear()
         if _wants_json(request):
             return JSONResponse({"ok": False, "error": "Not authenticated"}, status_code=401)
         next_path = request.url.path
@@ -624,7 +627,11 @@ def create_app() -> FastAPI:
         from openboard.i18n import normalize_locale
 
         normalized = normalize_locale(locale)
-        referer = request.headers.get("referer", "/")
+        referer = request.headers.get("referer") or "/"
+        # Never bounce back onto the locale endpoint itself (can loop when
+        # clients retry /set-locale without a useful Referer).
+        if "/set-locale/" in referer:
+            referer = "/"
         response = RedirectResponse(referer, status_code=303)
         set_locale_cookie(response, normalized)
         # Persist the choice for authenticated users.
@@ -980,17 +987,31 @@ def create_app() -> FastAPI:
 
     @app.post("/boards/{slug}/columns/{col_id}/delete")
     def column_delete(slug: str, col_id: int, context: CurrentContext):
+        from openboard.core.schema import utcnow
+
         with transaction(engine) as conn:
             board = _board_with_access(conn, context, slug, min_role="editor")
             if board is None or _column_for_board(conn, board["id"], col_id) is None:
                 return RedirectResponse(f"/boards/{slug}", status_code=303)
-            cards_t = _table(conn, "cards")
             columns_t = _table(conn, "columns")
             col = _column_for_board(conn, board["id"], col_id)
             if col:
-                log_audit(conn, context, "column", "deleted column", board_id=board["id"], object_id=col_id, before={"name": col["name"]})
-            conn.execute(cards_t.delete().where(cards_t.c.column_id == col_id))
-            conn.execute(columns_t.delete().where(columns_t.c.id == col_id))
+                log_audit(
+                    conn,
+                    context,
+                    "column",
+                    "archived column",
+                    board_id=board["id"],
+                    object_id=col_id,
+                    before={"name": col["name"]},
+                )
+            # Soft-archive so the column appears under /archive and can be restored.
+            # Hard-delete would leave the archive restore UI unreachable.
+            conn.execute(
+                columns_t.update()
+                .where(columns_t.c.id == col_id)
+                .values(archived=True, archived_at=utcnow())
+            )
         return RedirectResponse(f"/boards/{slug}", status_code=303)
 
     @app.post("/boards/{slug}/columns/reorder")
@@ -1272,6 +1293,23 @@ def create_app() -> FastAPI:
                 return RedirectResponse(f"/boards/{slug}", status_code=303)
             cards_t = _table(conn, "cards")
             log_audit(conn, context, "card", "deleted card", board_id=board["id"], object_id=card_id, before={"title": card["title"]})
+            # Remove dependent rows explicitly so deletion works on databases
+            # that predate the ondelete=CASCADE schema (and as a belt-and-
+            # suspenders alongside the cascading FKs).
+            for dep in ("card_labels", "comments", "attachments", "card_votes",
+                        "card_watchers"):
+                dep_t = _table(conn, dep)
+                conn.execute(dep_t.delete().where(dep_t.c.card_id == card_id))
+            # Checklists + their items.
+            checklists_t = _table(conn, "checklists")
+            cl_rows = conn.execute(
+                select(checklists_t.c.id).where(checklists_t.c.card_id == card_id)
+            ).all()
+            cl_ids = [r._mapping["id"] for r in cl_rows] if cl_rows else []
+            if cl_ids:
+                cl_items_t = _table(conn, "checklist_items")
+                conn.execute(cl_items_t.delete().where(cl_items_t.c.checklist_id.in_(cl_ids)))
+            conn.execute(checklists_t.delete().where(checklists_t.c.card_id == card_id))
             conn.execute(cards_t.delete().where(cards_t.c.id == card_id))
         return RedirectResponse(f"/boards/{slug}", status_code=303)
 

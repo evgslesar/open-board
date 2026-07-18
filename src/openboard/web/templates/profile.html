@@ -18,34 +18,34 @@
   <div class="bg-surface-card border border-surface-border rounded-xl p-6">
     <h2 class="text-sm font-semibold text-slate-700 mb-4">{{ _('Profile') }}</h2>
     {% if profile_error %}
-    <div class="bg-rose-50 border border-rose-200 text-rose-700 rounded-lg px-4 py-3 mb-4 text-sm">{{ profile_error }}</div>
+    <div data-testid="profile-error" class="bg-rose-50 border border-rose-200 text-rose-700 rounded-lg px-4 py-3 mb-4 text-sm">{{ profile_error }}</div>
     {% endif %}
-    <form method="post" action="/profile" class="space-y-4">
+    <form method="post" action="/profile" data-testid="profile-form" class="space-y-4">
       <div>
         <label class="block text-sm font-medium text-slate-600 mb-1.5">{{ _('Name') }}</label>
-        <input type="text" name="name" required value="{{ user.name }}"
+        <input type="text" name="name" data-testid="field-name" required value="{{ user.name }}"
                class="w-full px-3 py-2 border border-surface-border rounded-lg focus:outline-none focus:border-primary">
       </div>
       <div>
         <label class="block text-sm font-medium text-slate-600 mb-1.5">{{ _('Email') }}</label>
-        <input type="email" name="email" required value="{{ user.email }}"
+        <input type="email" name="email" data-testid="field-email" required value="{{ user.email }}"
                class="w-full px-3 py-2 border border-surface-border rounded-lg focus:outline-none focus:border-primary">
       </div>
       <div>
         <label class="block text-sm font-medium text-slate-600 mb-1.5">{{ _('Avatar color') }}</label>
         <div class="flex items-center gap-3">
-          <input type="color" name="avatar_color" value="{{ user.avatar_color }}"
+          <input type="color" name="avatar_color" data-testid="field-avatar_color" value="{{ user.avatar_color }}"
                  class="w-10 h-10 rounded cursor-pointer">
           <span class="text-sm text-slate-400">{{ _('Shown next to your name and comments') }}</span>
         </div>
       </div>
       <div>
         <label class="block text-sm font-medium text-slate-600 mb-1.5">{{ _('Bio') }}</label>
-        <textarea name="bio" rows="3"
+        <textarea name="bio" data-testid="field-bio" rows="3"
                   class="w-full px-3 py-2 border border-surface-border rounded-lg focus:outline-none focus:border-primary resize-none"
                   placeholder="{{ _('Tell the team a bit about yourself') }}">{{ user.bio or '' }}</textarea>
       </div>
-      <button type="submit"
+      <button type="submit" data-testid="save-profile"
               class="px-5 py-2 bg-primary text-white font-medium rounded-lg hover:bg-primary-dark transition-colors">
         {{ _('Save profile') }}
       </button>
@@ -56,23 +56,23 @@
   <div class="bg-surface-card border border-surface-border rounded-xl p-6">
     <h2 class="text-sm font-semibold text-slate-700 mb-4">{{ _('Change password') }}</h2>
     {% if password_error %}
-    <div class="bg-rose-50 border border-rose-200 text-rose-700 rounded-lg px-4 py-3 mb-4 text-sm">{{ password_error }}</div>
+    <div data-testid="password-error" class="bg-rose-50 border border-rose-200 text-rose-700 rounded-lg px-4 py-3 mb-4 text-sm">{{ password_error }}</div>
     {% endif %}
     {% if password_changed %}
-    <div class="bg-emerald-50 border border-emerald-200 text-emerald-700 rounded-lg px-4 py-3 mb-4 text-sm">{{ _('Password updated.') }}</div>
+    <div data-testid="password-changed" class="bg-emerald-50 border border-emerald-200 text-emerald-700 rounded-lg px-4 py-3 mb-4 text-sm">{{ _('Password updated.') }}</div>
     {% endif %}
-    <form method="post" action="/profile/password" class="space-y-4">
+    <form method="post" action="/profile/password" data-testid="password-form" class="space-y-4">
       <div>
         <label class="block text-sm font-medium text-slate-600 mb-1.5">{{ _('Current password') }}</label>
-        <input type="password" name="current_password" required
+        <input type="password" name="current_password" data-testid="field-current_password" required
                class="w-full px-3 py-2 border border-surface-border rounded-lg focus:outline-none focus:border-primary">
       </div>
       <div>
         <label class="block text-sm font-medium text-slate-600 mb-1.5">{{ _('New password') }}</label>
-        <input type="password" name="new_password" required
+        <input type="password" name="new_password" data-testid="field-new_password" required
                class="w-full px-3 py-2 border border-surface-border rounded-lg focus:outline-none focus:border-primary">
       </div>
-      <button type="submit"
+      <button type="submit" data-testid="update-password"
               class="px-5 py-2 bg-slate-100 text-slate-700 font-medium rounded-lg hover:bg-slate-200 transition-colors">
         {{ _('Update password') }}
       </button>
@@ -82,16 +82,16 @@
   {# Preferences #}
   <div class="bg-surface-card border border-surface-border rounded-xl p-6">
     <h2 class="text-sm font-semibold text-slate-700 mb-4">{{ _('Preferences') }}</h2>
-    <form method="post" action="/profile/preferences" class="space-y-4">
+    <form method="post" action="/profile/preferences" data-testid="preferences-form" class="space-y-4">
       <label class="flex items-center gap-3 cursor-pointer">
-        <input type="checkbox" name="email_notifications" value="1"
+        <input type="checkbox" name="email_notifications" data-testid="field-email_notifications" value="1"
                {{ 'checked' if user.email_notifications else '' }}
                class="w-4 h-4 rounded border-surface-border text-primary focus:ring-primary">
         <span class="text-sm text-slate-600">{{ _('Email notifications for mentions, assignments and comments') }}</span>
       </label>
       <div>
         <label class="block text-sm font-medium text-slate-600 mb-1.5">{{ _('Interface language') }}</label>
-        <select name="locale"
+        <select name="locale" data-testid="field-locale"
                 class="w-full px-3 py-2 border border-surface-border rounded-lg focus:outline-none focus:border-primary bg-white">
           {% for loc in supported_locales %}
           <option value="{{ loc }}" {{ 'selected' if (user.locale or 'en') == loc else '' }}>
@@ -100,7 +100,7 @@
           {% endfor %}
         </select>
       </div>
-      <button type="submit"
+      <button type="submit" data-testid="save-preferences"
               class="px-5 py-2 bg-primary text-white font-medium rounded-lg hover:bg-primary-dark transition-colors">
         {{ _('Save preferences') }}
       </button>

@@ -10,19 +10,19 @@
 
   {# Tabs #}
   <div class="flex items-center gap-1 border-b border-surface-border">
-    <button @click="tab = 'boards'"
+    <button @click="tab = 'boards'" data-testid="tab-boards"
             :class="tab === 'boards' ? 'border-primary text-primary' : 'border-transparent text-slate-500 hover:text-slate-700'"
             class="px-3 py-2 text-sm font-medium border-b-2 -mb-px transition-colors">
       {{ _('Boards') }}
       <span class="ml-1 text-xs text-slate-400 num">{{ archived_boards | length }}</span>
     </button>
-    <button @click="tab = 'columns'"
+    <button @click="tab = 'columns'" data-testid="tab-columns"
             :class="tab === 'columns' ? 'border-primary text-primary' : 'border-transparent text-slate-500 hover:text-slate-700'"
             class="px-3 py-2 text-sm font-medium border-b-2 -mb-px transition-colors">
       {{ _('Columns') }}
       <span class="ml-1 text-xs text-slate-400 num">{{ archived_columns | length }}</span>
     </button>
-    <button @click="tab = 'cards'"
+    <button @click="tab = 'cards'" data-testid="tab-cards"
             :class="tab === 'cards' ? 'border-primary text-primary' : 'border-transparent text-slate-500 hover:text-slate-700'"
             class="px-3 py-2 text-sm font-medium border-b-2 -mb-px transition-colors">
       {{ _('Cards') }}
@@ -33,18 +33,18 @@
   {# Boards tab #}
   <div x-show="tab === 'boards'">
     {% if archived_boards %}
-    <div class="bg-surface-card border border-surface-border rounded-xl divide-y divide-surface-border">
+    <div class="bg-surface-card border border-surface-border rounded-xl divide-y divide-surface-border" data-testid="archived-boards">
       {% for board in archived_boards %}
-      <div class="px-4 py-3 flex items-center justify-between gap-3">
+      <div class="px-4 py-3 flex items-center justify-between gap-3" data-testid="archived-board" data-row-id="{{ board.id }}">
         <div class="flex items-center gap-2 min-w-0">
           {% if board.background_color %}
           <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background-color: {{ board.background_color }}"></span>
           {% endif %}
-          <span class="text-sm text-slate-700 truncate">{{ board.name }}</span>
+          <span data-testid="row-name" class="text-sm text-slate-700 truncate">{{ board.name }}</span>
           <span class="text-xs text-slate-400 shrink-0">{{ board.archived_at.strftime("%d.%m.%Y") if board.archived_at else '' }}</span>
         </div>
         {% if board.can_restore %}
-        <form method="post" action="/archive/boards/{{ board.id }}/restore" class="shrink-0">
+        <form method="post" action="/archive/boards/{{ board.id }}/restore" data-testid="restore-board" class="shrink-0">
           <button type="submit"
                   class="px-3 py-1.5 text-xs text-primary hover:text-primary-dark font-medium bg-primary/10 rounded-lg hover:bg-primary/15 transition-colors">
             {{ _('Restore') }}
@@ -65,17 +65,17 @@
   {# Columns tab #}
   <div x-show="tab === 'columns'" x-cloak>
     {% if archived_columns %}
-    <div class="bg-surface-card border border-surface-border rounded-xl divide-y divide-surface-border">
+    <div class="bg-surface-card border border-surface-border rounded-xl divide-y divide-surface-border" data-testid="archived-columns">
       {% for column in archived_columns %}
-      <div class="px-4 py-3 flex items-center justify-between gap-3">
+      <div class="px-4 py-3 flex items-center justify-between gap-3" data-testid="archived-column" data-row-id="{{ column.id }}">
         <div class="flex items-center gap-2 min-w-0">
           <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background-color: {{ column.color }}"></span>
-          <span class="text-sm text-slate-700 truncate">{{ column.name }}</span>
+          <span data-testid="row-name" class="text-sm text-slate-700 truncate">{{ column.name }}</span>
           <span class="text-xs text-slate-400 truncate">{{ _('in %(board)s')|format(board=column.board_name) }}</span>
           <span class="text-xs text-slate-400 shrink-0">{{ column.archived_at.strftime("%d.%m.%Y") if column.archived_at else '' }}</span>
         </div>
         {% if column.can_restore %}
-        <form method="post" action="/archive/columns/{{ column.id }}/restore" class="shrink-0">
+        <form method="post" action="/archive/columns/{{ column.id }}/restore" data-testid="restore-column" class="shrink-0">
           <button type="submit"
                   class="px-3 py-1.5 text-xs text-primary hover:text-primary-dark font-medium bg-primary/10 rounded-lg hover:bg-primary/15 transition-colors">
             {{ _('Restore') }}
@@ -96,15 +96,15 @@
   {# Cards tab #}
   <div x-show="tab === 'cards'" x-cloak>
     {% if archived_cards %}
-    <div class="bg-surface-card border border-surface-border rounded-xl divide-y divide-surface-border">
+    <div class="bg-surface-card border border-surface-border rounded-xl divide-y divide-surface-border" data-testid="archived-cards">
       {% for card in archived_cards %}
-      <div class="px-4 py-3 flex items-center justify-between gap-3">
+      <div class="px-4 py-3 flex items-center justify-between gap-3" data-testid="archived-card" data-row-id="{{ card.id }}">
         <div class="flex items-center gap-2 min-w-0">
-          <span class="text-sm text-slate-700 truncate">{{ card.title }}</span>
+          <span data-testid="row-name" class="text-sm text-slate-700 truncate">{{ card.title }}</span>
           <span class="text-xs text-slate-400 shrink-0">{{ card.archived_at.strftime("%d.%m.%Y") if card.archived_at else '' }}</span>
         </div>
         {% if card.can_restore %}
-        <form method="post" action="/archive/cards/{{ card.id }}/restore" class="shrink-0">
+        <form method="post" action="/archive/cards/{{ card.id }}/restore" data-testid="restore-card" class="shrink-0">
           <button type="submit"
                   class="px-3 py-1.5 text-xs text-primary hover:text-primary-dark font-medium bg-primary/10 rounded-lg hover:bg-primary/15 transition-colors">
             {{ _('Restore') }}

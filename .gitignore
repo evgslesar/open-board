@@ -18,6 +18,14 @@ screenshots/*.png
 .opencode/
 .cursor/
 
+# Node
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.npm
+.pnpm-store/
+
 # OS
 Thumbs.db
 .DS_Store

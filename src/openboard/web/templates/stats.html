@@ -25,19 +25,19 @@
   <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
     <div class="bg-surface-card border border-surface-border rounded-xl p-4">
       <p class="text-xs font-medium text-slate-400 uppercase tracking-wide">{{ _('Total cards') }}</p>
-      <p class="num text-3xl font-semibold text-primary-dark mt-2">{{ summary.total_cards }}</p>
+      <p data-testid="stat-total-cards" class="num text-3xl font-semibold text-primary-dark mt-2">{{ summary.total_cards }}</p>
     </div>
     <div class="bg-surface-card border border-surface-border rounded-xl p-4">
       <p class="text-xs font-medium text-slate-400 uppercase tracking-wide">{{ _('In progress') }}</p>
-      <p class="num text-3xl font-semibold text-blue-600 mt-2">{{ summary.in_progress }}</p>
+      <p data-testid="stat-in-progress" class="num text-3xl font-semibold text-blue-600 mt-2">{{ summary.in_progress }}</p>
     </div>
     <div class="bg-surface-card border border-surface-border rounded-xl p-4">
       <p class="text-xs font-medium text-slate-400 uppercase tracking-wide">{{ _('Completed') }}</p>
-      <p class="num text-3xl font-semibold text-emerald-600 mt-2">{{ summary.completed }}</p>
+      <p data-testid="stat-completed" class="num text-3xl font-semibold text-emerald-600 mt-2">{{ summary.completed }}</p>
     </div>
     <div class="bg-surface-card border border-surface-border rounded-xl p-4">
       <p class="text-xs font-medium text-slate-400 uppercase tracking-wide">{{ _('Overdue') }}</p>
-      <p class="num text-3xl font-semibold text-rose-600 mt-2">{{ summary.overdue }}</p>
+      <p data-testid="stat-overdue" class="num text-3xl font-semibold text-rose-600 mt-2">{{ summary.overdue }}</p>
     </div>
   </div>
 
@@ -103,12 +103,30 @@
   </div>
 </div>
 
-<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script>
 function statsPage() {
   return {
     chartData: {{ chart_data | tojson }},
     init() {
+      const start = () => this._draw();
+      if (window.Chart) {
+        start();
+      } else {
+        // Chart.js is deferred; retry briefly until it lands.
+        let tries = 0;
+        const t = setInterval(() => {
+          tries += 1;
+          if (window.Chart) {
+            clearInterval(t);
+            start();
+          } else if (tries > 50) {
+            clearInterval(t);
+          }
+        }, 100);
+      }
+    },
+    _draw() {
       const d = this.chartData;
       const colors = ['#3B82F6', '#10B981', '#F59E0B', '#EF4444', '#8B5CF6', '#06B6D4', '#EC4899', '#64748B'];
 

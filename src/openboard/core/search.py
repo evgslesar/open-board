@@ -66,7 +66,9 @@ def global_search(conn, user_id: int, query: str, limit: int | None = None) -> d
 
     comment_rows = conn.execute(
         select(
-            t["comments"],
+            t["comments"].c.id.label("comment_id"),
+            t["comments"].c.body,
+            t["comments"].c.created_at,
             t["cards"].c.title.label("card_title"),
             t["cards"].c.id.label("card_id"),
             t["boards"].c.name.label("board_name"),
@@ -168,7 +170,7 @@ def global_search(conn, user_id: int, query: str, limit: int | None = None) -> d
         group = ensure_group(m["board_id"], m["board_name"], m["board_slug"])
         group["results"].append({
             "type": "comment",
-            "id": m["id"],
+            "id": m["comment_id"],
             "title": body,
             "subtitle": f"on «{m['card_title']}»",
             "url": f"/boards/{m['board_slug']}/cards/{m['card_id']}",

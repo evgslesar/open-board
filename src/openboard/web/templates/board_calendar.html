@@ -56,7 +56,7 @@
             {% for card in day.cards %}
             <div class="calendar-card px-2 py-1 rounded text-xs bg-white border border-surface-border shadow-sm cursor-pointer hover:shadow-md truncate
                         {% if card.priority == 4 %}border-l-2 border-l-rose-500{% elif card.priority == 3 %}border-l-2 border-l-orange-400{% elif card.priority == 2 %}border-l-2 border-l-yellow-400{% elif card.priority == 1 %}border-l-2 border-l-blue-400{% endif %}"
-                 id="cal-card-{{ card.id }}"
+                 id="cal-card-{{ card.id }}" data-testid="cal-card"
                  data-card-id="{{ card.id }}"
                  title="{{ card.title }}">
               {{ card.title }}
@@ -79,7 +79,7 @@
         {% for card in no_due_cards %}
         <div class="calendar-card px-2 py-1.5 rounded text-xs bg-white border border-surface-border shadow-sm cursor-pointer hover:shadow-md
                     {% if card.priority == 4 %}border-l-2 border-l-rose-500{% elif card.priority == 3 %}border-l-2 border-l-orange-400{% elif card.priority == 2 %}border-l-2 border-l-yellow-400{% elif card.priority == 1 %}border-l-2 border-l-blue-400{% endif %}"
-             id="cal-card-{{ card.id }}"
+             id="cal-card-{{ card.id }}" data-testid="cal-card"
              data-card-id="{{ card.id }}">
           {{ card.title }}
         </div>

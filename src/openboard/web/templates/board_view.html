@@ -24,29 +24,29 @@
              class="px-3 py-1.5 bg-white text-slate-600 hover:bg-slate-50">{{ _('Calendar') }}</a>
         </div>
         {% if watching_board %}
-        <form method="post" action="/boards/{{ board.slug }}/unwatch" class="inline">
+        <form method="post" action="/boards/{{ board.slug }}/unwatch" data-testid="unwatch-board" class="inline">
           <button type="submit" class="px-3 py-1.5 text-sm font-medium text-primary bg-primary/10 rounded-lg hover:bg-primary/15">{{ _('Watching') }}</button>
         </form>
         {% else %}
-        <form method="post" action="/boards/{{ board.slug }}/watch" class="inline">
+        <form method="post" action="/boards/{{ board.slug }}/watch" data-testid="watch-board" class="inline">
           <button type="submit" class="px-3 py-1.5 text-sm text-slate-500 hover:text-primary border border-surface-border rounded-lg bg-white">{{ _('Watch') }}</button>
         </form>
         {% endif %}
-        <button @click="showAddColumn = !showAddColumn"
+        <button @click="showAddColumn = !showAddColumn" data-testid="add-column"
                 class="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white border border-surface-border rounded-lg text-sm font-medium text-slate-600 hover:border-primary hover:text-primary transition-colors">
           <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15"/></svg>
           {{ _('Add Column') }}
         </button>
-        <a href="/boards/{{ board.slug }}/edit" class="px-3 py-1.5 text-sm text-slate-500 hover:text-primary">{{ _('Settings') }}</a>
+        <a href="/boards/{{ board.slug }}/edit" data-testid="board-settings" class="px-3 py-1.5 text-sm text-slate-500 hover:text-primary">{{ _('Settings') }}</a>
       </div>
     </div>
 
     {# Filters #}
     <div class="flex flex-wrap items-center gap-2 mt-3 pt-3 border-t border-surface-border/60">
-      <input type="search" x-model="filters.text" placeholder="{{ _('Filter cards...') }}"
+      <input type="search" x-model="filters.text" data-testid="field-filter-text" placeholder="{{ _('Filter cards...') }}"
              class="px-2.5 py-1.5 text-xs border border-surface-border rounded-lg focus:outline-none focus:border-primary bg-white w-36">
 
-      <select x-model="filters.assignee" class="px-2 py-1.5 text-xs border border-surface-border rounded-lg bg-white">
+      <select x-model="filters.assignee" data-testid="field-filter-assignee" class="px-2 py-1.5 text-xs border border-surface-border rounded-lg bg-white">
         <option value="">{{ _('All assignees') }}</option>
         <option value="none">{{ _('Unassigned') }}</option>
         {% for member in board_members %}
@@ -54,14 +54,14 @@
         {% endfor %}
       </select>
 
-      <select x-model="filters.label" class="px-2 py-1.5 text-xs border border-surface-border rounded-lg bg-white">
+      <select x-model="filters.label" data-testid="field-filter-label" class="px-2 py-1.5 text-xs border border-surface-border rounded-lg bg-white">
         <option value="">{{ _('All labels') }}</option>
         {% for label in labels %}
         <option value="{{ label.id }}">{{ label.name }}</option>
         {% endfor %}
       </select>
 
-      <select x-model="filters.priority" class="px-2 py-1.5 text-xs border border-surface-border rounded-lg bg-white">
+      <select x-model="filters.priority" data-testid="field-filter-priority" class="px-2 py-1.5 text-xs border border-surface-border rounded-lg bg-white">
         <option value="">{{ _('All priorities') }}</option>
         <option value="4">{{ _('Urgent') }}</option>
         <option value="3">{{ _('High') }}</option>
@@ -70,7 +70,7 @@
         <option value="0">{{ _('None') }}</option>
       </select>
 
-      <select x-model="filters.due" class="px-2 py-1.5 text-xs border border-surface-border rounded-lg bg-white">
+      <select x-model="filters.due" data-testid="field-filter-due" class="px-2 py-1.5 text-xs border border-surface-border rounded-lg bg-white">
         <option value="">{{ _('All due dates') }}</option>
         <option value="overdue">{{ _('Overdue') }}</option>
         <option value="today">{{ _('Due today') }}</option>
@@ -78,13 +78,13 @@
         <option value="none">{{ _('No due date') }}</option>
       </select>
 
-      <select x-model="filters.status" class="px-2 py-1.5 text-xs border border-surface-border rounded-lg bg-white">
+      <select x-model="filters.status" data-testid="field-filter-status" class="px-2 py-1.5 text-xs border border-surface-border rounded-lg bg-white">
         <option value="active">{{ _('Active') }}</option>
         <option value="completed">{{ _('Completed') }}</option>
         <option value="all">{{ _('All statuses') }}</option>
       </select>
 
-      <button x-show="hasActiveFilters()" @click="resetFilters()"
+      <button x-show="hasActiveFilters()" @click="resetFilters()" data-testid="clear-filters"
               class="px-2 py-1.5 text-xs text-slate-400 hover:text-rose-500">
         {{ _('Clear filters') }}
       </button>
@@ -92,25 +92,26 @@
   </div>
 
   {# Kanban board — fills remaining space, horizontal scroll #}
-  <div class="flex-1 flex gap-3 overflow-x-auto overflow-y-hidden p-4" id="kanban-board">
+  <div class="flex-1 flex gap-3 overflow-x-auto overflow-y-hidden p-4" id="kanban-board" data-testid="kanban-board">
 
     {% for col in columns %}
     <div class="kanban-column flex-shrink-0 w-72 bg-slate-100/80 rounded-xl flex flex-col max-h-full {% if col.wip_limit and col.cards | length > col.wip_limit %}ring-2 ring-rose-400{% endif %}"
          id="column-{{ col.id }}"
+         data-testid="column" data-column-id="{{ col.id }}"
          style="border-top: 3px solid {{ col.color }}">
 
       {# Column header — fixed #}
       <div class="flex-shrink-0 px-3 py-2.5 flex items-center justify-between">
         <div class="flex items-center gap-2 min-w-0">
           <span class="w-2 h-2 rounded-full shrink-0" style="background-color: {{ col.color }}"></span>
-          <h3 class="font-semibold text-sm text-slate-700 truncate">{{ col.name }}</h3>
+          <h3 data-testid="column-name" class="font-semibold text-sm text-slate-700 truncate">{{ col.name }}</h3>
           <span class="text-xs text-slate-400 num shrink-0">{{ col.cards | length }}{% if col.wip_limit %}/{{ col.wip_limit }}{% endif %}</span>
           {% if col.wip_limit and col.cards | length > col.wip_limit %}
-          <span class="text-xs text-rose-600 font-medium shrink-0 bg-rose-50 px-1.5 py-0.5 rounded">⚠️ WIP: {{ col.cards | length }}/{{ col.wip_limit }}</span>
+          <span data-testid="wip-warning" class="text-xs text-rose-600 font-medium shrink-0 bg-rose-50 px-1.5 py-0.5 rounded">⚠️ WIP: {{ col.cards | length }}/{{ col.wip_limit }}</span>
           {% endif %}
         </div>
         <div class="flex items-center gap-1">
-          <form method="post" action="/boards/{{ board.slug }}/columns/{{ col.id }}/delete"
+          <form method="post" action="/boards/{{ board.slug }}/columns/{{ col.id }}/delete" data-testid="delete-column"
                 onsubmit="return confirm('{{ _('Delete column and all its cards?') }}')"
                 class="inline">
             <button type="submit" class="text-slate-300 hover:text-rose-500 transition-colors p-0.5">
@@ -126,6 +127,7 @@
         {% for card in col.cards %}
         <div class="card-item bg-white border border-surface-border rounded-lg p-2.5 shadow-sm hover:shadow-md transition-shadow cursor-pointer relative {% if card.aging == 'stale' %}card-aging-stale{% elif card.aging == 'old' %}card-aging-old{% endif %}"
              id="card-{{ card.id }}"
+             data-testid="card" data-card-id="{{ card.id }}"
              x-show="cardVisible($el)"
              x-cloak
              data-title="{{ card.title | lower }}"
@@ -157,7 +159,7 @@
             {% if card.labels %}
             <div class="flex flex-wrap gap-1 mb-1.5">
               {% for label in card.labels %}
-              <span class="px-1.5 py-0.5 rounded text-xs font-medium text-white cursor-pointer"
+              <span class="px-1.5 py-0.5 rounded text-xs font-medium text-white cursor-pointer" data-testid="card-label"
                     style="background-color: {{ label.color }}"
                     @click.stop="filters.label = '{{ label.id }}'">{{ label.name }}</span>
               {% endfor %}
@@ -165,7 +167,7 @@
             {% endif %}
 
             {# Title #}
-            <p class="text-sm text-slate-700 leading-snug mb-1.5">{{ card.title }}</p>
+            <p data-testid="card-title" class="text-sm text-slate-700 leading-snug mb-1.5">{{ card.title }}</p>
 
             {# Footer #}
             <div class="flex items-center justify-between gap-1">
@@ -216,20 +218,20 @@
       {# Add card — fixed bottom #}
       <div class="flex-shrink-0 px-2 py-2" x-data="{ showAdd: false, cardTitle: '' }">
         <div x-show="!showAdd">
-          <button @click="showAdd = true; $nextTick(() => $refs.cardInput.focus())"
+          <button @click="showAdd = true; $nextTick(() => $refs.cardInput.focus())" data-testid="add-card"
                   class="w-full text-left px-2.5 py-1.5 text-sm text-slate-400 hover:text-slate-600 hover:bg-slate-200/50 rounded-lg transition-colors flex items-center gap-1">
             <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15"/></svg>
             {{ _('Add card') }}
           </button>
         </div>
         <div x-show="showAdd" x-cloak>
-          <form method="post" action="/boards/{{ board.slug }}/columns/{{ col.id }}/cards" class="space-y-1.5">
-            <textarea x-ref="cardInput" x-model="cardTitle" name="title" rows="2"
+          <form method="post" action="/boards/{{ board.slug }}/columns/{{ col.id }}/cards" data-testid="add-card-form" class="space-y-1.5">
+            <textarea x-ref="cardInput" x-model="cardTitle" name="title" data-testid="field-title" rows="2"
                       class="w-full px-2.5 py-2 text-sm border border-surface-border rounded-lg focus:outline-none focus:border-primary resize-none bg-white"
                       placeholder="{{ _('Card title...') }}"></textarea>
             <div class="flex gap-1.5">
-              <button type="submit" class="px-3 py-1.5 bg-primary text-white text-xs font-medium rounded-lg hover:bg-primary-dark">{{ _('Add') }}</button>
-              <button type="button" @click="showAdd = false; cardTitle = ''" class="px-2 py-1.5 text-xs text-slate-400 hover:text-slate-600">{{ _('Cancel') }}</button>
+              <button type="submit" data-testid="add-card-submit" class="px-3 py-1.5 bg-primary text-white text-xs font-medium rounded-lg hover:bg-primary-dark">{{ _('Add') }}</button>
+              <button type="button" @click="showAdd = false; cardTitle = ''" data-testid="cancel-add-card" class="px-2 py-1.5 text-xs text-slate-400 hover:text-slate-600">{{ _('Cancel') }}</button>
             </div>
           </form>
         </div>
@@ -239,20 +241,20 @@
 
     {# Add column #}
     <div class="flex-shrink-0 w-72" x-show="showAddColumn" x-cloak>
-      <form method="post" action="/boards/{{ board.slug }}/columns" class="bg-slate-100/80 rounded-xl p-3 space-y-2.5">
-        <input type="text" name="name" placeholder="{{ _('Column name') }}"
+      <form method="post" action="/boards/{{ board.slug }}/columns" data-testid="add-column-form" class="bg-slate-100/80 rounded-xl p-3 space-y-2.5">
+        <input type="text" name="name" data-testid="field-column-name" placeholder="{{ _('Column name') }}"
                class="w-full px-3 py-2 text-sm border border-surface-border rounded-lg focus:outline-none focus:border-primary bg-white"
                autofocus>
         <div class="flex items-center gap-2">
           <label class="text-xs text-slate-500">{{ _('Color:') }}</label>
-          <input type="color" name="color" value="#6B7280" class="w-7 h-7 rounded cursor-pointer">
+          <input type="color" name="color" data-testid="field-column-color" value="#6B7280" class="w-7 h-7 rounded cursor-pointer">
           <label class="text-xs text-slate-500 ml-1">{{ _('WIP:') }}</label>
-          <input type="number" name="wip_limit" min="0" placeholder="—"
+          <input type="number" name="wip_limit" data-testid="field-column-wip_limit" min="0" placeholder="—"
                  class="w-14 px-2 py-1 text-sm border border-surface-border rounded-lg bg-white">
         </div>
         <div class="flex gap-1.5">
-          <button type="submit" class="px-3 py-1.5 bg-primary text-white text-sm font-medium rounded-lg hover:bg-primary-dark">{{ _('Create') }}</button>
-          <button type="button" @click="showAddColumn = false" class="px-3 py-1.5 text-sm text-slate-400 hover:text-slate-600">{{ _('Cancel') }}</button>
+          <button type="submit" data-testid="add-column-submit" class="px-3 py-1.5 bg-primary text-white text-sm font-medium rounded-lg hover:bg-primary-dark">{{ _('Create') }}</button>
+          <button type="button" @click="showAddColumn = false" data-testid="cancel-add-column" class="px-3 py-1.5 text-sm text-slate-400 hover:text-slate-600">{{ _('Cancel') }}</button>
         </div>
       </form>
     </div>
@@ -269,19 +271,19 @@
 
   {# Labels management — collapsed footer #}
   <div class="flex-shrink-0 px-6 py-2 border-t border-surface-border bg-surface-card/80 backdrop-blur" x-data="{ showLabels: false }">
-    <button @click="showLabels = !showLabels" class="text-xs text-slate-400 hover:text-slate-600 flex items-center gap-1">
+    <button @click="showLabels = !showLabels" data-testid="toggle-labels" class="text-xs text-slate-400 hover:text-slate-600 flex items-center gap-1">
       <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M9.568 3H5.25A2.25 2.25 0 003 5.25v4.318c0 .597.237 1.17.659 1.591l9.581 9.581c.699.699 1.78.872 2.607.33a18.095 18.095 0 005.223-5.223c.542-.827.369-1.908-.33-2.607L11.16 3.66A2.25 2.25 0 009.568 3z"/><path stroke-linecap="round" stroke-linejoin="round" d="M6 6h.008v.008H6V6z"/></svg>
       {{ _('Labels') }} ({{ labels | length }})
     </button>
     <div x-show="showLabels" x-cloak class="mt-2 flex flex-wrap items-center gap-2">
       {% for label in labels %}
-      <span class="px-2.5 py-1 rounded-full text-xs font-medium text-white" style="background-color: {{ label.color }}">{{ label.name }}</span>
+      <span data-testid="label" data-label-id="{{ label.id }}" class="px-2.5 py-1 rounded-full text-xs font-medium text-white" style="background-color: {{ label.color }}">{{ label.name }}</span>
       {% endfor %}
-      <form method="post" action="/boards/{{ board.slug }}/labels" class="flex items-center gap-1.5">
-        <input type="text" name="name" placeholder="{{ _('New label') }}" required
+      <form method="post" action="/boards/{{ board.slug }}/labels" data-testid="add-label-form" class="flex items-center gap-1.5">
+        <input type="text" name="name" data-testid="field-label-name" placeholder="{{ _('New label') }}" required
                class="px-2.5 py-1 text-xs border border-surface-border rounded-lg focus:outline-none focus:border-primary w-28">
-        <input type="color" name="color" value="#3B82F6" class="w-6 h-6 rounded cursor-pointer">
-        <button type="submit" class="px-2.5 py-1 text-xs bg-slate-100 font-medium rounded-lg hover:bg-slate-200">+</button>
+        <input type="color" name="color" data-testid="field-label-color" value="#3B82F6" class="w-6 h-6 rounded cursor-pointer">
+        <button type="submit" data-testid="add-label-submit" class="px-2.5 py-1 text-xs bg-slate-100 font-medium rounded-lg hover:bg-slate-200">+</button>
       </form>
     </div>
   </div>

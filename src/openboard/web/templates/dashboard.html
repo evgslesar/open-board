@@ -9,12 +9,12 @@
       <h1 class="text-2xl font-semibold text-primary-dark">{{ _('Dashboard') }}</h1>
       <p class="text-sm text-slate-500 mt-1">{{ _('Welcome back, %(name)s')|format(name=context.user_name) }}</p>
     </div>
-    <a href="/boards/new"
+    <a href="/boards/new" data-testid="create-board"
        class="inline-flex items-center gap-2 px-4 py-2 bg-primary text-white font-medium rounded-lg hover:bg-primary-dark transition-colors text-sm">
       <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15"/></svg>
       {{ _('Create Board') }}
     </a>
-    <a href="/templates"
+    <a href="/templates" data-testid="templates-link"
        class="inline-flex items-center gap-2 px-4 py-2 bg-white border border-surface-border text-slate-600 font-medium rounded-lg hover:border-primary hover:text-primary transition-colors text-sm">
       {{ _('Templates') }}
     </a>
@@ -42,11 +42,11 @@
     {% if boards %}
     <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
       {% for board in boards %}
-      <a href="/boards/{{ board.slug }}"
+      <a href="/boards/{{ board.slug }}" data-testid="board-card" data-board-slug="{{ board.slug }}"
          class="group bg-surface-card border border-surface-border rounded-xl p-5 hover:border-primary hover:shadow-md transition-all cursor-pointer">
         <div class="flex items-start justify-between">
           <div class="flex-1 min-w-0">
-            <h3 class="font-semibold text-slate-800 group-hover:text-primary truncate">{{ board.name }}</h3>
+            <h3 data-testid="board-name" class="font-semibold text-slate-800 group-hover:text-primary truncate">{{ board.name }}</h3>
             {% if board.description %}
             <p class="text-sm text-slate-500 mt-1 line-clamp-2">{{ board.description }}</p>
             {% endif %}
@@ -66,7 +66,7 @@
       {% endfor %}
     </div>
     {% else %}
-    <div class="bg-surface-card border border-surface-border rounded-xl p-12 text-center">
+    <div data-testid="no-boards" class="bg-surface-card border border-surface-border rounded-xl p-12 text-center">
       <svg class="w-12 h-12 text-slate-300 mx-auto mb-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5"><rect x="3" y="3" width="5" height="18" rx="1"/><rect x="9.5" y="3" width="5" height="12" rx="1"/><rect x="16" y="3" width="5" height="15" rx="1"/></svg>
       <p class="text-slate-500 mb-1">{{ _('No boards yet') }}</p>
       <p class="text-sm text-slate-400">{{ _('Create your first board to get started') }}</p>

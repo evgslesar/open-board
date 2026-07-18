@@ -8,7 +8,7 @@
       <h1 class="text-2xl font-semibold text-primary-dark">{{ _('Users') }}</h1>
       <p class="text-sm text-slate-500 mt-1">{{ _('Manage team members') }}</p>
     </div>
-    <a href="/users/new"
+    <a href="/users/new" data-testid="add-user"
        class="inline-flex items-center gap-1.5 px-4 py-2 bg-primary text-white text-sm font-medium rounded-lg hover:bg-primary-dark transition-colors">
       <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15"/></svg>
       {{ _('Add user') }}
@@ -28,14 +28,14 @@
       </thead>
       <tbody class="divide-y divide-surface-border">
         {% for user in all_users %}
-        <tr>
+        <tr data-testid="row" data-row-id="{{ user.id }}">
           <td class="px-4 py-3">
             <div class="flex items-center gap-2">
               <div class="w-7 h-7 rounded-full flex items-center justify-center text-xs font-semibold text-primary-dark shrink-0"
                    style="background-color: {{ user.avatar_color }}">
                 {{ user.name[0] }}
               </div>
-              <span class="text-slate-700">{{ user.name }}</span>
+              <span data-testid="row-name" class="text-slate-700">{{ user.name }}</span>
               {% if user.id == context.user_id %}
               <span class="text-xs text-slate-400">{{ _('(you)') }}</span>
               {% endif %}
@@ -54,16 +54,16 @@
           </td>
           <td class="px-4 py-3">
             <div class="flex items-center justify-end gap-2">
-              <a href="/users/{{ user.id }}/edit"
+              <a href="/users/{{ user.id }}/edit" data-testid="edit-user"
                  class="text-xs text-primary hover:text-primary-dark font-medium">{{ _('Edit') }}</a>
               {% if user.is_active %}
-              <form method="post" action="/users/{{ user.id }}/deactivate" class="inline">
+              <form method="post" action="/users/{{ user.id }}/deactivate" data-testid="deactivate-user" class="inline">
                 <button type="submit"
                         onclick="return confirm('{{ _('Deactivate %(name)s? They will no longer be able to log in.')|format(name=user.name) }}')"
                         class="text-xs text-slate-400 hover:text-rose-500">{{ _('Disable') }}</button>
               </form>
               {% else %}
-              <form method="post" action="/users/{{ user.id }}/activate" class="inline">
+              <form method="post" action="/users/{{ user.id }}/activate" data-testid="activate-user" class="inline">
                 <button type="submit" class="text-xs text-emerald-600 hover:text-emerald-700 font-medium">{{ _('Enable') }}</button>
               </form>
               {% endif %}
