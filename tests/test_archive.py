@@ -84,10 +84,27 @@ def test_column_delete_soft_archives(auth_client: TestClient, app_state) -> None
     assert response.status_code == 303
     with transaction(engine) as conn:
         columns = engine._openboard_metadata.tables["columns"]
+        cards = engine._openboard_metadata.tables["cards"]
         row = conn.execute(select(columns).where(columns.c.id == 1)).first()
         assert row is not None, "column was hard-deleted"
         assert row._mapping["archived"] is True
         assert row._mapping["archived_at"] is not None
+        column_cards = conn.execute(
+            select(cards).where(cards.c.column_id == 1)
+        ).all()
+        assert column_cards
+        assert all(card._mapping["archived"] is True for card in column_cards)
+
+    restore = auth_client.post(
+        "/archive/columns/1/restore",
+        follow_redirects=False,
+    )
+    assert restore.status_code == 303
+    with transaction(engine) as conn:
+        restored_cards = conn.execute(
+            select(cards).where(cards.c.column_id == 1)
+        ).all()
+        assert all(card._mapping["archived"] is False for card in restored_cards)
 
 
 def test_restore_board(auth_client: TestClient, app_state) -> None:

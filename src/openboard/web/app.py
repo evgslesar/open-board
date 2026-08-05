@@ -1,8 +1,10 @@
 from __future__ import annotations
 
-from datetime import date, timedelta
 from calendar import monthrange
+from datetime import date, timedelta
+from pathlib import Path
 from typing import Annotated
+from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
@@ -45,7 +47,11 @@ from openboard.core.notifications import (
     unread_count,
     ensure_board_watcher,
 )
-from openboard.core.activity import fetch_activity_entries, group_activity_by_day
+from openboard.core.activity import (
+    fetch_activity_entries,
+    format_activity_text,
+    group_activity_by_day,
+)
 from openboard.core.audit import log_audit
 from openboard.core.search import global_search
 from openboard.core.stats import (
@@ -102,7 +108,7 @@ def _locale_context_processor(request: Request) -> dict:
 
 
 templates = Jinja2Templates(
-    directory="src/openboard/web/templates",
+    directory=str(Path(__file__).resolve().parent / "templates"),
     context_processors=[_locale_context_processor],
 )
 templates.env.filters["tojson"] = lambda value: Markup(
@@ -127,6 +133,19 @@ def safe_redirect_path(next_path: str | None) -> str:
     if not next_path or not next_path.startswith("/") or next_path.startswith("//"):
         return "/"
     return next_path
+
+
+def safe_referer_path(request: Request) -> str:
+    referer = request.headers.get("referer")
+    if not referer:
+        return "/"
+    parsed = urlsplit(referer)
+    if parsed.netloc and parsed.netloc != request.url.netloc:
+        return "/"
+    path = parsed.path or "/"
+    if parsed.query:
+        path = f"{path}?{parsed.query}"
+    return safe_redirect_path(path)
 
 
 def _wants_json(request: Request) -> bool:
@@ -443,7 +462,13 @@ def _column_for_board(conn, board_id: int, column_id: int) -> dict | None:
     columns_t = _table(conn, "columns")
     row = conn.execute(
         select(columns_t)
-        .where(and_(columns_t.c.id == column_id, columns_t.c.board_id == board_id))
+        .where(
+            and_(
+                columns_t.c.id == column_id,
+                columns_t.c.board_id == board_id,
+                columns_t.c.archived == False,  # noqa: E712
+            )
+        )
         .limit(1)
     ).first()
     return dict(row._mapping) if row else None
@@ -627,7 +652,7 @@ def create_app() -> FastAPI:
         from openboard.i18n import normalize_locale
 
         normalized = normalize_locale(locale)
-        referer = request.headers.get("referer") or "/"
+        referer = safe_referer_path(request)
         # Never bounce back onto the locale endpoint itself (can loop when
         # clients retry /set-locale without a useful Referer).
         if "/set-locale/" in referer:
@@ -674,7 +699,7 @@ def create_app() -> FastAPI:
                 recent_activity.append({
                     "actor_name": m.get("actor_name") or "System",
                     "actor_color": m.get("actor_color") or "#6B7280",
-                    "action_text": f"{m['operation']} {m['object_type']}",
+                    "action_text": format_activity_text(dict(m)),
                     "time_ago": m["occurred_at"].strftime("%d.%m %H:%M"),
                 })
         return templates.TemplateResponse(request, "dashboard.html", {
@@ -738,18 +763,19 @@ def create_app() -> FastAPI:
     @app.post("/boards/{slug}/archive")
     def board_archive(request: Request, slug: str, context: CurrentContext):
         _ = get_translator(request, context.locale)
-        from datetime import datetime
+        from openboard.core.schema import utcnow
         with transaction(engine) as conn:
             board = _board_with_access(conn, context, slug, min_role="owner")
             if board is None:
                 return RedirectResponse("/", status_code=303)
             boards_t = _table(conn, "sys_boards")
-            conn.execute(boards_t.update().where(boards_t.c.id == board["id"]).values(archived=True, archived_at=datetime.now()))
+            conn.execute(boards_t.update().where(boards_t.c.id == board["id"]).values(archived=True, archived_at=utcnow()))
             log_audit(conn, context, "board", "archived board", board_id=board["id"], object_id=board["id"], after={"name": board["name"]})
         return toast_redirect("/", _("Board archived"))
 
     @app.post("/boards/{slug}/delete")
     def board_delete(slug: str, context: CurrentContext):
+        deleted_slug = None
         with transaction(engine) as conn:
             board = _board_with_access(conn, context, slug, min_role="owner")
             if board is None:
@@ -759,11 +785,57 @@ def create_app() -> FastAPI:
             columns_t = _table(conn, "columns")
             cards_t = _table(conn, "cards")
             bid = board["id"]
+            deleted_slug = board["slug"]
             log_audit(conn, context, "board", "deleted board", board_id=bid, object_id=bid, before={"name": board["name"]})
+            card_ids = select(cards_t.c.id).where(cards_t.c.board_id == bid)
+            checklist_ids = select(_table(conn, "checklists").c.id).where(
+                _table(conn, "checklists").c.card_id.in_(card_ids)
+            )
+            field_ids = select(_table(conn, "custom_fields").c.id).where(
+                _table(conn, "custom_fields").c.board_id == bid
+            )
+            conn.execute(
+                _table(conn, "checklist_items").delete().where(
+                    _table(conn, "checklist_items").c.checklist_id.in_(checklist_ids)
+                )
+            )
+            for table_name in (
+                "card_labels",
+                "comments",
+                "attachments",
+                "card_votes",
+                "checklists",
+                "card_watchers",
+            ):
+                table = _table(conn, table_name)
+                conn.execute(table.delete().where(table.c.card_id.in_(card_ids)))
+            custom_values = _table(conn, "custom_field_values")
+            conn.execute(
+                custom_values.delete().where(
+                    (custom_values.c.card_id.in_(card_ids))
+                    | (custom_values.c.field_id.in_(field_ids))
+                )
+            )
             conn.execute(cards_t.delete().where(cards_t.c.board_id == bid))
+            conn.execute(_table(conn, "labels").delete().where(
+                _table(conn, "labels").c.board_id == bid
+            ))
+            conn.execute(_table(conn, "custom_fields").delete().where(
+                _table(conn, "custom_fields").c.board_id == bid
+            ))
+            conn.execute(_table(conn, "board_watchers").delete().where(
+                _table(conn, "board_watchers").c.board_id == bid
+            ))
+            conn.execute(_table(conn, "notifications").delete().where(
+                _table(conn, "notifications").c.board_id == bid
+            ))
             conn.execute(columns_t.delete().where(columns_t.c.board_id == bid))
             conn.execute(members_t.delete().where(members_t.c.board_id == bid))
             conn.execute(boards_t.delete().where(boards_t.c.id == bid))
+        if deleted_slug:
+            import shutil
+
+            shutil.rmtree(Path(settings.upload_dir) / deleted_slug, ignore_errors=True)
         return RedirectResponse("/", status_code=303)
 
     @app.get("/boards/{slug}/export")
@@ -930,7 +1002,10 @@ def create_app() -> FastAPI:
             try:
                 due_val = _dt.strptime(due_str, "%Y-%m-%d").date()
             except ValueError:
-                due_val = None
+                return JSONResponse(
+                    {"ok": False, "error": "Invalid due_date"},
+                    status_code=400,
+                )
         with transaction(engine) as conn:
             board = _board_with_access(conn, context, slug, min_role="editor")
             if board is None:
@@ -1005,12 +1080,24 @@ def create_app() -> FastAPI:
                     object_id=col_id,
                     before={"name": col["name"]},
                 )
-            # Soft-archive so the column appears under /archive and can be restored.
-            # Hard-delete would leave the archive restore UI unreachable.
+            archived_at = utcnow()
+            cards_t = _table(conn, "cards")
+            conn.execute(
+                cards_t.update()
+                .where(
+                    and_(
+                        cards_t.c.column_id == col_id,
+                        cards_t.c.archived == False,  # noqa: E712
+                    )
+                )
+                .values(archived=True, archived_at=archived_at)
+            )
+            # Archive active cards with the same timestamp so restoring the
+            # column can restore only the cards archived along with it.
             conn.execute(
                 columns_t.update()
                 .where(columns_t.c.id == col_id)
-                .values(archived=True, archived_at=utcnow())
+                .values(archived=True, archived_at=archived_at)
             )
         return RedirectResponse(f"/boards/{slug}", status_code=303)
 
@@ -1021,16 +1108,30 @@ def create_app() -> FastAPI:
         except json.JSONDecodeError:
             return JSONResponse({"ok": False, "error": "Invalid JSON"}, status_code=400)
         order = data.get("order", [])
+        if not isinstance(order, list):
+            return JSONResponse({"ok": False, "error": "order must be a list"}, status_code=400)
+        try:
+            column_ids = [int(col_id) for col_id in order]
+        except (TypeError, ValueError):
+            return JSONResponse(
+                {"ok": False, "error": "order must contain column IDs"},
+                status_code=400,
+            )
+        if len(column_ids) != len(set(column_ids)):
+            return JSONResponse(
+                {"ok": False, "error": "order contains duplicate column IDs"},
+                status_code=400,
+            )
         with transaction(engine) as conn:
             board = _board_with_access(conn, context, slug, min_role="editor")
             if board is None:
                 return JSONResponse({"ok": False}, status_code=404)
             columns_t = _table(conn, "columns")
-            for i, col_id in enumerate(order):
-                col = _column_for_board(conn, board["id"], int(col_id))
+            for i, col_id in enumerate(column_ids):
+                col = _column_for_board(conn, board["id"], col_id)
                 if col is None:
                     return JSONResponse({"ok": False}, status_code=404)
-                conn.execute(columns_t.update().where(columns_t.c.id == int(col_id)).values(position=i))
+                conn.execute(columns_t.update().where(columns_t.c.id == col_id).values(position=i))
             log_audit(conn, context, "column", "reordered columns", board_id=board["id"])
         return JSONResponse({"ok": True})
 
@@ -1206,6 +1307,10 @@ def create_app() -> FastAPI:
     async def card_assign(request: Request, slug: str, card_id: int, context: CurrentContext):
         form = dict(await request.form())
         assignee = form.get("assigned_to")
+        try:
+            new_assignee = int(assignee) if assignee else None
+        except (TypeError, ValueError):
+            return RedirectResponse(f"/boards/{slug}/cards/{card_id}", status_code=303)
         with transaction(engine) as conn:
             board = _board_with_access(conn, context, slug, min_role="editor")
             if board is None:
@@ -1215,7 +1320,21 @@ def create_app() -> FastAPI:
             if card is None:
                 return RedirectResponse(f"/boards/{slug}", status_code=303)
             old_assignee = card["assigned_to"]
-            new_assignee = int(assignee) if assignee else None
+            if new_assignee is not None:
+                members_t = _table(conn, "sys_board_members")
+                member = conn.execute(
+                    select(members_t.c.user_id).where(
+                        and_(
+                            members_t.c.board_id == board["id"],
+                            members_t.c.user_id == new_assignee,
+                        )
+                    ).limit(1)
+                ).first()
+                if member is None:
+                    return RedirectResponse(
+                        f"/boards/{slug}/cards/{card_id}",
+                        status_code=303,
+                    )
             conn.execute(cards_t.update().where(cards_t.c.id == card_id).values(assigned_to=new_assignee))
             if new_assignee and new_assignee != old_assignee:
                 m = card
@@ -1234,7 +1353,12 @@ def create_app() -> FastAPI:
     @app.post("/boards/{slug}/cards/{card_id}/priority")
     async def card_priority(request: Request, slug: str, card_id: int, context: CurrentContext):
         form = dict(await request.form())
-        priority = int(form.get("priority", 0))
+        try:
+            priority = int(form.get("priority", 0))
+        except (TypeError, ValueError):
+            return RedirectResponse(f"/boards/{slug}/cards/{card_id}", status_code=303)
+        if priority not in range(5):
+            return RedirectResponse(f"/boards/{slug}/cards/{card_id}", status_code=303)
         with transaction(engine) as conn:
             board = _board_with_access(conn, context, slug, min_role="editor")
             if board is None or _card_for_board(conn, board["id"], card_id) is None:
@@ -1247,6 +1371,7 @@ def create_app() -> FastAPI:
     @app.post("/boards/{slug}/cards/{card_id}/due")
     async def card_due_date(request: Request, slug: str, card_id: int, context: CurrentContext):
         from datetime import datetime as _dt
+        _ = get_translator(request, context.locale)
         form = dict(await request.form())
         due_str = form.get("due_date", "").strip()
         due_val = None
@@ -1254,7 +1379,10 @@ def create_app() -> FastAPI:
             try:
                 due_val = _dt.strptime(due_str, "%Y-%m-%d").date()
             except ValueError:
-                due_val = None
+                return toast_redirect(
+                    f"/boards/{slug}/cards/{card_id}",
+                    _("Invalid due date"),
+                )
         with transaction(engine) as conn:
             board = _board_with_access(conn, context, slug, min_role="editor")
             if board is None or _card_for_board(conn, board["id"], card_id) is None:
@@ -1434,7 +1562,7 @@ def create_app() -> FastAPI:
     async def attachment_upload(
         request: Request, slug: str, card_id: int, context: CurrentContext,
     ):
-        import os, uuid
+        import uuid
         from pathlib import Path
         from openboard.config import get_settings as _gs
         settings = _gs()
@@ -1449,31 +1577,34 @@ def create_app() -> FastAPI:
             return templates.TemplateResponse(request, "error.html",
                 {"message": "File too large (max 10 MB)", "context": context}, status_code=413)
 
-        with transaction(engine) as conn:
-            board = _board_with_access(conn, context, slug, min_role="editor")
-            if board is None or _card_for_board(conn, board["id"], card_id) is None:
-                return RedirectResponse(f"/boards/{slug}", status_code=303)
-            board_id = board["id"]
-
-        filename = getattr(upload, "filename", "") or "unnamed"
+        raw_filename = getattr(upload, "filename", "") or "unnamed"
+        filename = Path(raw_filename.replace("\\", "/")).name
+        if filename in {"", ".", ".."}:
+            filename = "unnamed"
         mime_type = getattr(upload, "content_type", "") or ""
         is_image = mime_type.startswith("image/")
-        stored_name = f"{uuid.uuid4().hex}_{filename}"
+        stored_name = uuid.uuid4().hex
 
         # Save to uploads/{slug}/{card_id}/
         upload_path = Path(settings.upload_dir) / slug / str(card_id)
-        upload_path.mkdir(parents=True, exist_ok=True)
         file_path = upload_path / stored_name
-        file_path.write_bytes(content)
-
-        with transaction(engine) as conn:
-            att_t = _table(conn, "attachments")
-            conn.execute(att_t.insert().values(
-                card_id=card_id, filename=filename, stored_filename=str(file_path),
-                file_size=len(content), mime_type=mime_type, is_image=is_image,
-                uploaded_by=context.user_id,
-            ))
-            log_audit(conn, context, "attachment", "uploaded file", board_id=board_id, object_id=card_id, after={"filename": filename})
+        try:
+            with transaction(engine) as conn:
+                board = _board_with_access(conn, context, slug, min_role="editor")
+                if board is None or _card_for_board(conn, board["id"], card_id) is None:
+                    return RedirectResponse(f"/boards/{slug}", status_code=303)
+                upload_path.mkdir(parents=True, exist_ok=True)
+                file_path.write_bytes(content)
+                att_t = _table(conn, "attachments")
+                conn.execute(att_t.insert().values(
+                    card_id=card_id, filename=filename, stored_filename=str(file_path),
+                    file_size=len(content), mime_type=mime_type, is_image=is_image,
+                    uploaded_by=context.user_id,
+                ))
+                log_audit(conn, context, "attachment", "uploaded file", board_id=board["id"], object_id=card_id, after={"filename": filename})
+        except Exception:
+            file_path.unlink(missing_ok=True)
+            raise
         return RedirectResponse(f"/boards/{slug}/cards/{card_id}", status_code=303)
 
     @app.get("/boards/{slug}/attachments/{att_id}")
@@ -1496,6 +1627,7 @@ def create_app() -> FastAPI:
     @app.post("/boards/{slug}/attachments/{att_id}/delete")
     def attachment_delete(slug: str, att_id: int, context: CurrentContext):
         from pathlib import Path
+        path = None
         with transaction(engine) as conn:
             board = _board_with_access(conn, context, slug, min_role="editor")
             if board is None:
@@ -1505,11 +1637,25 @@ def create_app() -> FastAPI:
             if attachment is None:
                 return RedirectResponse(f"/boards/{slug}", status_code=303)
             card_id = attachment["card_id"]
-            p = Path(attachment["stored_filename"])
-            if p.exists():
-                p.unlink()
+            path = Path(attachment["stored_filename"])
+            cards_t = _table(conn, "cards")
+            conn.execute(
+                cards_t.update()
+                .where(
+                    and_(
+                        cards_t.c.id == card_id,
+                        cards_t.c.cover_attachment_id == att_id,
+                    )
+                )
+                .values(cover_attachment_id=None)
+            )
             log_audit(conn, context, "attachment", "deleted file", board_id=board["id"], object_id=att_id, before={"filename": attachment["filename"]})
             conn.execute(att_t.delete().where(att_t.c.id == att_id))
+        if path is not None:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
         return RedirectResponse(f"/boards/{slug}/cards/{card_id}", status_code=303)
 
     @app.post("/boards/{slug}/cards/{card_id}/attachments/{att_id}/cover")
@@ -2245,6 +2391,20 @@ def create_app() -> FastAPI:
             denied = _require_owner_or_404(conn, context, board_id, request)
             if denied:
                 return denied
+            archived_at = row._mapping["archived_at"]
+            if archived_at is not None:
+                cards_t = _table(conn, "cards")
+                conn.execute(
+                    cards_t.update()
+                    .where(
+                        and_(
+                            cards_t.c.column_id == column_id,
+                            cards_t.c.archived == True,  # noqa: E712
+                            cards_t.c.archived_at == archived_at,
+                        )
+                    )
+                    .values(archived=False, archived_at=None)
+                )
             conn.execute(columns_t.update().where(columns_t.c.id == column_id).values(
                 archived=False, archived_at=None))
             log_audit(conn, context, "column", "restored column",
