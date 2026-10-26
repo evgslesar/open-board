@@ -384,6 +384,15 @@ def test_card_delete_removes_attachment_files(auth_client: TestClient, app_state
     assert not Path(stored).exists()
 
 
+def test_sortable_loads_before_alpine(auth_client: TestClient) -> None:
+    """Alpine runs init() hooks right after its deferred script executes, so
+    SortableJS must come first or drag-and-drop silently breaks."""
+    html = auth_client.get("/boards/product-development").text
+    sortable = html.index("Sortable.min.js")
+    alpine = html.index("alpinejs")
+    assert sortable < alpine
+
+
 def test_security_headers(auth_client: TestClient) -> None:
     response = auth_client.get("/")
     assert response.headers["X-Content-Type-Options"] == "nosniff"
