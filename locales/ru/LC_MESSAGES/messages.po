@@ -840,3 +840,89 @@ msgstr "Личные метрики по общим доскам."
 
 msgid "Board metrics and flow."
 msgstr "Метрики и поток доски."
+
+# Board members, danger zone, misc
+
+msgid "Members"
+msgstr "Участники"
+
+msgid "Add member by email"
+msgstr "Добавить участника по email"
+
+msgid "Owner"
+msgstr "Владелец"
+
+msgid "Editor"
+msgstr "Редактор"
+
+msgid "Viewer"
+msgstr "Наблюдатель"
+
+msgid "Remove"
+msgstr "Удалить"
+
+msgid "Remove this member from the board?"
+msgstr "Удалить этого участника с доски?"
+
+msgid "Email is required"
+msgstr "Укажите email"
+
+msgid "No active user with email {email}"
+msgstr "Нет активного пользователя с email {email}"
+
+msgid "User is already a member"
+msgstr "Пользователь уже участник доски"
+
+msgid "Member added"
+msgstr "Участник добавлен"
+
+msgid "Member removed"
+msgstr "Участник удалён"
+
+msgid "Member not found"
+msgstr "Участник не найден"
+
+msgid "Cannot remove the last owner"
+msgstr "Нельзя удалить последнего владельца"
+
+msgid "Cannot demote the last owner"
+msgstr "Нельзя понизить последнего владельца"
+
+msgid "Invalid role"
+msgstr "Недопустимая роль"
+
+msgid "Role updated"
+msgstr "Роль обновлена"
+
+msgid "Danger zone"
+msgstr "Опасная зона"
+
+msgid "Archive moves the board to the archive (restorable). Delete removes it permanently."
+msgstr "Архивирование перемещает доску в архив (её можно восстановить). Удаление стирает её навсегда."
+
+msgid "Archive board"
+msgstr "Архивировать доску"
+
+msgid "Delete board"
+msgstr "Удалить доску"
+
+msgid "Delete this board permanently? All columns and cards will be lost."
+msgstr "Удалить доску навсегда? Все колонки и карточки будут потеряны."
+
+msgid "Invalid due date"
+msgstr "Некорректная дата"
+
+msgid "Voting is disabled on this board"
+msgstr "Голосование на этой доске отключено"
+
+msgid "Restore a column of this board first"
+msgstr "Сначала восстановите колонку этой доски"
+
+msgid "Unsupported export version"
+msgstr "Неподдерживаемая версия файла экспорта"
+
+msgid "Invalid import file"
+msgstr "Некорректный файл импорта"
+
+msgid "Template not found"
+msgstr "Шаблон не найден"

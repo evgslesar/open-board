@@ -1,9 +1,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any
 
-from markupsafe import Markup, escape
 from sqlalchemy import and_, desc, func, select
 
 from openboard.core.schema import utcnow
@@ -126,8 +124,15 @@ def find_mentioned_user_ids(conn, body: str, board_id: int) -> set[int]:
 
 
 def card_subscriber_ids(conn, card_id: int) -> set[int]:
+    """Users to notify about a card: watchers, assignee and creator.
+
+    Only current board members are returned, so people removed from a
+    board stop receiving notifications (which include card titles and
+    comment snippets) about it.
+    """
     cw = _meta(conn)["card_watchers"]
     cards = _meta(conn)["cards"]
+    members = _meta(conn)["sys_board_members"]
     card = conn.execute(select(cards).where(cards.c.id == card_id).limit(1)).first()
     if card is None:
         return set()
@@ -137,7 +142,32 @@ def card_subscriber_ids(conn, card_id: int) -> set[int]:
         ids.add(m["assigned_to"])
     if m.get("created_by"):
         ids.add(m["created_by"])
-    return ids
+    if not ids:
+        return ids
+    member_ids = {
+        r._mapping["user_id"]
+        for r in conn.execute(
+            select(members.c.user_id).where(
+                and_(members.c.board_id == m["board_id"], members.c.user_id.in_(ids))
+            )
+        ).all()
+    }
+    return ids & member_ids
+
+
+def remove_user_watches_on_board(conn, board_id: int, user_id: int) -> None:
+    """Drop a user's board and card watches for ``board_id`` (e.g. on removal)."""
+    cw = _meta(conn)["card_watchers"]
+    cards = _meta(conn)["cards"]
+    remove_board_watcher(conn, board_id, user_id)
+    conn.execute(
+        cw.delete().where(
+            and_(
+                cw.c.user_id == user_id,
+                cw.c.card_id.in_(select(cards.c.id).where(cards.c.board_id == board_id)),
+            )
+        )
+    )
 
 
 def _actor_name(conn, actor_id: int | None) -> str:
@@ -257,7 +287,7 @@ def notify_card_moved(
 def unread_count(conn, user_id: int) -> int:
     notif = _meta(conn)["notifications"]
     return conn.execute(
-        select(func.count()).select_from(notif).where(and_(notif.c.user_id == user_id, notif.c.read == False))
+        select(func.count()).select_from(notif).where(and_(notif.c.user_id == user_id, notif.c.read.is_(False)))
     ).scalar() or 0
 
 
@@ -282,7 +312,7 @@ def fetch_notifications(conn, user_id: int, *, limit: int = 50, unread_only: boo
         .where(notif.c.user_id == user_id)
     )
     if unread_only:
-        q = q.where(notif.c.read == False)
+        q = q.where(notif.c.read.is_(False))
     q = q.order_by(desc(notif.c.created_at)).limit(limit)
 
     items = []
@@ -312,7 +342,7 @@ def mark_notification_read(conn, user_id: int, notification_id: int) -> bool:
 def mark_all_read(conn, user_id: int) -> None:
     notif = _meta(conn)["notifications"]
     conn.execute(
-        notif.update().where(and_(notif.c.user_id == user_id, notif.c.read == False)).values(
+        notif.update().where(and_(notif.c.user_id == user_id, notif.c.read.is_(False))).values(
             read=True, read_at=utcnow()
         )
     )

@@ -254,7 +254,6 @@ def board_cfd_data(conn: Connection, board_id: int, days: int = 14) -> dict[str,
     if not columns:
         return {"labels": [], "datasets": []}
 
-    col_names = {c["id"]: c["name"] for c in columns}
     start = date.today() - timedelta(days=days - 1)
     labels = _date_labels(start, days)
 
@@ -266,7 +265,10 @@ def board_cfd_data(conn: Connection, board_id: int, days: int = 14) -> dict[str,
     ).all():
         card_state[row._mapping["id"]] = row._mapping["column_id"]
 
-    events: list[tuple[date, int, int | None]] = []
+    col_ids_by_name = {c["name"]: c["id"] for c in columns}
+
+    # (day, operation, card_id, new_col_id, old_col_id)
+    events: list[tuple[date, str, int, int | None, int | None]] = []
     for row in conn.execute(
         select(audit.c.occurred_at, audit.c.operation, audit.c.object_id, audit.c.after_json)
         .where(
@@ -284,28 +286,40 @@ def board_cfd_data(conn: Connection, board_id: int, days: int = 14) -> dict[str,
         if card_id is None:
             continue
         day = m["occurred_at"].date() if isinstance(m["occurred_at"], datetime) else m["occurred_at"]
-        if op == "created card":
+        if op in ("created card", "moved card"):
             after = json.loads(m["after_json"]) if m.get("after_json") else {}
             col_id = after.get("column_id")
+            # Newer entries store the source column id; older ones only the name.
+            old_col_id = after.get("from_column_id") or col_ids_by_name.get(
+                after.get("from_column")
+            )
             if col_id:
-                events.append((day, card_id, col_id))
-        elif op == "moved card":
-            after = json.loads(m["after_json"]) if m.get("after_json") else {}
-            col_id = after.get("column_id")
-            if col_id:
-                events.append((day, card_id, col_id))
+                events.append((day, op, card_id, col_id, old_col_id))
         elif op in ("deleted card", "archived card"):
-            events.append((day, card_id, None))
+            events.append((day, op, card_id, None, None))
+
+    # Reconstruct the state at the window start by undoing the recorded
+    # events on top of the current state, walking backwards in time.
+    # Otherwise cards created during the window would be counted on days
+    # before they existed.
+    state_at_start = dict(card_state)
+    for _day, op, cid, _new_col, old_col_id in reversed(events):
+        if op == "created card":
+            state_at_start.pop(cid, None)
+        elif op == "moved card" and old_col_id is not None:
+            state_at_start[cid] = old_col_id
+        # deleted/archived cards cannot be placed back into a column
+        # reliably, so they are left out (approximation).
 
     datasets = []
     for col in columns:
         counts = []
-        state = dict(card_state)
+        state = dict(state_at_start)
         event_idx = 0
         for label in labels:
             day = date.fromisoformat(label)
             while event_idx < len(events) and events[event_idx][0] <= day:
-                _, cid, col_id = events[event_idx]
+                _, _op, cid, col_id, _old = events[event_idx]
                 if col_id is None:
                     state.pop(cid, None)
                 else:

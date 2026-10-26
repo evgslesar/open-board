@@ -59,7 +59,7 @@
               {% if user.is_active %}
               <form method="post" action="/users/{{ user.id }}/deactivate" data-testid="deactivate-user" class="inline">
                 <button type="submit"
-                        onclick="return confirm('{{ _('Deactivate %(name)s? They will no longer be able to log in.')|format(name=user.name) }}')"
+                        data-confirm="{{ _('Deactivate %(name)s? They will no longer be able to log in.')|format(name=user.name) }}" onclick="return confirm(this.dataset.confirm)"
                         class="text-xs text-slate-400 hover:text-rose-500">{{ _('Disable') }}</button>
               </form>
               {% else %}

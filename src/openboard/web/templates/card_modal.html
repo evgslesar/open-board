@@ -123,7 +123,7 @@
           <div class="flex items-center justify-between mb-2">
             <h3 class="text-sm font-semibold text-slate-500">{{ cl.title }} <span class="text-slate-400 font-normal num">({{ cl.progress }})</span></h3>
             <form method="post" action="/boards/{{ slug }}/checklists/{{ cl.id }}/delete" data-testid="delete-checklist" class="inline"
-                  onsubmit="return confirm('{{ _('Delete this checklist?') }}')">
+                  data-confirm="{{ _('Delete this checklist?') }}" onsubmit="return confirm(this.dataset.confirm)">
               <button type="submit" class="text-xs text-slate-300 hover:text-rose-500">{{ _('Delete') }}</button>
             </form>
           </div>
@@ -193,7 +193,7 @@
               </form>
               {% endif %}
               <form method="post" action="/boards/{{ slug }}/attachments/{{ att.id }}/delete" data-testid="delete-attachment"
-                    onsubmit="return confirm('{{ _('Delete attachment?') }}')">
+                    data-confirm="{{ _('Delete attachment?') }}" onsubmit="return confirm(this.dataset.confirm)">
                 <button type="submit" class="text-xs text-slate-300 hover:text-rose-500 px-1.5 py-0.5">{{ _('Delete') }}</button>
               </form>
             </div>
@@ -226,7 +226,7 @@
             <p data-testid="comment-body" class="text-sm text-slate-600 whitespace-pre-wrap">{{ comment.body | comment_html(board_members_full) }}</p>
             {% if comment.user_id == context.user_id or context.is_admin %}
             <div class="mt-2">
-              <form method="post" action="/boards/{{ slug }}/comments/{{ comment.id }}/delete" data-testid="delete-comment" class="inline" onsubmit="return confirm('{{ _('Delete comment?') }}')">
+              <form method="post" action="/boards/{{ slug }}/comments/{{ comment.id }}/delete" data-testid="delete-comment" class="inline" data-confirm="{{ _('Delete comment?') }}" onsubmit="return confirm(this.dataset.confirm)">
                 <button type="submit" class="text-xs text-slate-300 hover:text-rose-500">{{ _('Delete') }}</button>
               </form>
             </div>
@@ -311,7 +311,7 @@
         <form method="post" action="/boards/{{ slug }}/cards/{{ card.id }}/archive" data-testid="archive-card" class="block">
           <button type="submit" class="w-full text-left px-3 py-1.5 text-sm rounded-lg text-slate-500 hover:bg-slate-100">{{ _('Archive') }}</button>
         </form>
-        <form method="post" action="/boards/{{ slug }}/cards/{{ card.id }}/delete" data-testid="delete-card" class="block" onsubmit="return confirm('{{ _('Delete this card permanently?') }}')">
+        <form method="post" action="/boards/{{ slug }}/cards/{{ card.id }}/delete" data-testid="delete-card" class="block" data-confirm="{{ _('Delete this card permanently?') }}" onsubmit="return confirm(this.dataset.confirm)">
           <button type="submit" class="w-full text-left px-3 py-1.5 text-sm rounded-lg text-rose-500 hover:bg-rose-50">{{ _('Delete') }}</button>
         </form>
       </div>

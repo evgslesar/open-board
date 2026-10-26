@@ -100,6 +100,54 @@
       </form>
     </div>
 
+    <div class="bg-surface-card border border-surface-border rounded-xl p-6">
+      <h2 class="text-sm font-semibold uppercase tracking-wider text-slate-400 mb-3">{{ _('Members') }}</h2>
+      <ul class="divide-y divide-surface-border mb-4">
+        {% for member in board_members %}
+        <li class="flex items-center gap-3 py-2" data-testid="member-row">
+          <span class="w-8 h-8 rounded-full flex items-center justify-center text-white text-xs font-semibold shrink-0"
+                style="background-color: {{ member.avatar_color }}">{{ member.name[:1] }}</span>
+          <div class="min-w-0 flex-1">
+            <div class="text-sm font-medium text-slate-700 truncate">{{ member.name }}</div>
+            <div class="text-xs text-slate-400 truncate">{{ member.email }}</div>
+          </div>
+          <form method="post" action="/boards/{{ board.slug }}/members/{{ member.id }}/role" data-testid="member-role-form">
+            <select name="role" data-testid="member-role" onchange="this.form.submit()"
+                    class="text-sm border border-surface-border rounded-lg px-2 py-1 bg-white">
+              {% for r, r_label in [('owner', _('Owner')), ('editor', _('Editor')), ('viewer', _('Viewer'))] %}
+              <option value="{{ r }}" {{ 'selected' if member.role == r else '' }}>{{ r_label }}</option>
+              {% endfor %}
+            </select>
+          </form>
+          <form method="post" action="/boards/{{ board.slug }}/members/{{ member.id }}/remove" data-testid="member-remove"
+                data-confirm="{{ _('Remove this member from the board?') }}" onsubmit="return confirm(this.dataset.confirm)">
+            <button type="submit" class="text-rose-500 hover:text-rose-700 text-sm px-2"
+                    title="{{ _('Remove') }}">✕</button>
+          </form>
+        </li>
+        {% endfor %}
+      </ul>
+      <form method="post" action="/boards/{{ board.slug }}/members/add" data-testid="member-add-form"
+            class="flex flex-wrap items-end gap-2">
+        <div class="flex-1 min-w-[12rem]">
+          <label class="block text-sm font-medium text-slate-600 mb-1.5">{{ _('Add member by email') }}</label>
+          <input type="email" name="email" data-testid="field-member-email" required
+                 class="w-full px-3 py-2 border border-surface-border rounded-lg focus:outline-none focus:border-primary"
+                 placeholder="user@example.com">
+        </div>
+        <select name="role" data-testid="field-member-role"
+                class="px-3 py-2 border border-surface-border rounded-lg text-sm bg-white">
+          <option value="editor" selected>{{ _('Editor') }}</option>
+          <option value="viewer">{{ _('Viewer') }}</option>
+          <option value="owner">{{ _('Owner') }}</option>
+        </select>
+        <button type="submit" data-testid="member-add"
+                class="px-4 py-2 text-sm font-medium bg-primary text-white rounded-lg hover:bg-primary-dark transition-colors">
+          {{ _('Add') }}
+        </button>
+      </form>
+    </div>
+
     <div class="bg-surface-card border border-rose-200 rounded-xl p-6">
       <h2 class="text-sm font-semibold uppercase tracking-wider text-rose-400 mb-3">{{ _('Danger zone') }}</h2>
       <p class="text-sm text-slate-500 mb-3">{{ _('Archive moves the board to the archive (restorable). Delete removes it permanently.') }}</p>
@@ -111,7 +159,7 @@
           </button>
         </form>
         <form method="post" action="/boards/{{ board.slug }}/delete" data-testid="delete-board"
-              onsubmit="return confirm('{{ _('Delete this board permanently? All columns and cards will be lost.') }}')">
+              data-confirm="{{ _('Delete this board permanently? All columns and cards will be lost.') }}" onsubmit="return confirm(this.dataset.confirm)">
           <button type="submit"
                   class="px-4 py-2 text-sm font-medium bg-rose-50 text-rose-600 border border-rose-200 rounded-lg hover:bg-rose-100 transition-colors">
             {{ _('Delete board') }}

@@ -40,13 +40,15 @@ def global_search(conn, user_id: int, query: str, limit: int | None = None) -> d
 
     t = _tables(conn)
     pattern = _like_pattern(q)
-    like = lambda col: col.ilike(pattern, escape="\\")
+
+    def like(col):
+        return col.ilike(pattern, escape="\\")
 
     board_rows = {
         r._mapping["id"]: dict(r._mapping)
         for r in conn.execute(
             select(t["boards"]).where(
-                and_(t["boards"].c.id.in_(board_ids), t["boards"].c.archived == False, like(t["boards"].c.name))
+                and_(t["boards"].c.id.in_(board_ids), t["boards"].c.archived.is_(False), like(t["boards"].c.name))
             )
         ).all()
     }
@@ -57,7 +59,8 @@ def global_search(conn, user_id: int, query: str, limit: int | None = None) -> d
         .where(
             and_(
                 t["cards"].c.board_id.in_(board_ids),
-                t["cards"].c.archived == False,
+                t["cards"].c.archived.is_(False),
+                t["boards"].c.archived.is_(False),
                 or_(like(t["cards"].c.title), like(t["cards"].c.description)),
             )
         )
@@ -83,7 +86,8 @@ def global_search(conn, user_id: int, query: str, limit: int | None = None) -> d
         .where(
             and_(
                 t["cards"].c.board_id.in_(board_ids),
-                t["cards"].c.archived == False,
+                t["cards"].c.archived.is_(False),
+                t["boards"].c.archived.is_(False),
                 like(t["comments"].c.body),
             )
         )
@@ -109,7 +113,8 @@ def global_search(conn, user_id: int, query: str, limit: int | None = None) -> d
         .where(
             and_(
                 t["cards"].c.board_id.in_(board_ids),
-                t["cards"].c.archived == False,
+                t["cards"].c.archived.is_(False),
+                t["boards"].c.archived.is_(False),
                 like(t["checklist_items"].c.text),
             )
         )

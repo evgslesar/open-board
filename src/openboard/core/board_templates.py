@@ -164,6 +164,24 @@ def _table(connection: Connection, name: str):
     return connection.engine._openboard_metadata.tables[name]
 
 
+def _strip_private_card_data(data: dict) -> dict:
+    """Remove per-card data that must not leak into shared templates.
+
+    Templates are visible to every user, while the source board may be
+    private: comments (with author emails), assignees and attachment
+    metadata are dropped, and progress (completed flags) is reset.
+    """
+    for card in data.get("cards") or []:
+        card.pop("comments", None)
+        card.pop("attachments", None)
+        card.pop("assignee_email", None)
+        card["completed"] = False
+        for checklist in card.get("checklists") or []:
+            for item in checklist.get("items") or []:
+                item["checked"] = False
+    return data
+
+
 def ensure_builtin_templates(conn: Connection) -> None:
     """Seed built-in board templates if none exist yet."""
     templates_t = _table(conn, "sys_board_templates")
@@ -204,7 +222,7 @@ def save_board_as_template(
     description: str | None,
     created_by: int,
 ) -> int:
-    data = export_board_json(conn, board_id)
+    data = _strip_private_card_data(export_board_json(conn, board_id))
     templates_t = _table(conn, "sys_board_templates")
     result = conn.execute(templates_t.insert().values(
         name=name,

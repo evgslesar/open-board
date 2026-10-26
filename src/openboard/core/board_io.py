@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import io
+import re
 from datetime import date, datetime
 from typing import Any
 
@@ -198,16 +199,64 @@ def export_board_csv(conn: Connection, board_id: int) -> str:
     for card in data["cards"]:
         col_name = col_names[card["column_index"]] if card["column_index"] < len(col_names) else ""
         writer.writerow([
-            card["title"],
-            col_name,
+            _csv_safe(card["title"]),
+            _csv_safe(col_name),
             card["priority"],
             card.get("due_date") or "",
-            card.get("assignee_email") or "",
+            _csv_safe(card.get("assignee_email") or ""),
             "yes" if card.get("completed") else "no",
-            "; ".join(card.get("labels") or []),
-            card.get("description") or "",
+            _csv_safe("; ".join(card.get("labels") or [])),
+            _csv_safe(card.get("description") or ""),
         ])
     return buf.getvalue()
+
+
+_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _csv_safe(value: str) -> str:
+    """Neutralize spreadsheet formulas (CSV injection) in user-provided text."""
+    if value and value.startswith(_CSV_FORMULA_PREFIXES):
+        return "'" + value
+    return value
+
+
+_HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+
+
+def _list_of_dicts(value: Any, what: str) -> list[dict]:
+    if value is None:
+        return []
+    if not isinstance(value, list) or not all(isinstance(v, dict) for v in value):
+        raise ValueError(f"Invalid import file: '{what}' must be a list of objects")
+    return value
+
+
+def _text(value: Any, max_len: int, *, required: str | None = None) -> str | None:
+    if value is None or value == "":
+        if required:
+            raise ValueError(f"Invalid import file: {required} is required")
+        return None
+    if not isinstance(value, str):
+        raise ValueError("Invalid import file: text field has a wrong type")
+    value = value.strip()
+    if not value and required:
+        raise ValueError(f"Invalid import file: {required} is required")
+    return value[:max_len] or None
+
+
+def _int(value: Any, default: int, *, lo: int | None = None, hi: int | None = None) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return default
+    if lo is not None and value < lo:
+        return default
+    if hi is not None and value > hi:
+        return default
+    return value
+
+
+def _color(value: Any, default: str | None) -> str | None:
+    return value if isinstance(value, str) and _HEX_COLOR_RE.match(value) else default
 
 
 def import_board_json(
@@ -217,14 +266,23 @@ def import_board_json(
     *,
     name: str | None = None,
 ) -> tuple[int, str]:
-    """Create a board from exported JSON. Returns (board_id, slug)."""
+    """Create a board from exported JSON. Returns (board_id, slug).
+
+    Raises ``ValueError`` with a user-facing message for malformed input.
+    """
+    if not isinstance(data, dict):
+        raise ValueError("Invalid import file")
     if data.get("version", 1) != EXPORT_VERSION:
         raise ValueError("Unsupported export version")
 
     board_info = data.get("board") or {}
-    board_name = (name or board_info.get("name") or "Imported Board").strip()
-    if not board_name:
-        raise ValueError("Board name is required")
+    if not isinstance(board_info, dict):
+        raise ValueError("Invalid import file")
+    raw_name = name or board_info.get("name") or "Imported Board"
+    board_name = _text(raw_name, 255, required="Board name")
+    cols_in = _list_of_dicts(data.get("columns"), "columns")
+    labels_in = _list_of_dicts(data.get("labels"), "labels")
+    cards_in = _list_of_dicts(data.get("cards"), "cards")
 
     slug = unique_slug(conn, board_name)
     boards = _table(conn, "sys_boards")
@@ -241,9 +299,9 @@ def import_board_json(
     result = conn.execute(boards.insert().values(
         name=board_name,
         slug=slug,
-        description=board_info.get("description"),
+        description=_text(board_info.get("description"), 10_000),
         position=0,
-        background_color=board_info.get("background_color"),
+        background_color=_color(board_info.get("background_color"), None),
         voting_enabled=bool(board_info.get("voting_enabled")),
         card_aging_enabled=bool(board_info.get("card_aging_enabled")),
         created_by=user_id,
@@ -252,38 +310,37 @@ def import_board_json(
     conn.execute(members.insert().values(board_id=board_id, user_id=user_id, role="owner"))
 
     col_ids: list[int] = []
-    for col in data.get("columns") or []:
+    for col in cols_in:
         r = conn.execute(columns.insert().values(
             board_id=board_id,
-            name=col["name"],
-            position=col.get("position", len(col_ids)),
-            color=col.get("color", "#6B7280"),
-            wip_limit=col.get("wip_limit"),
+            name=_text(col.get("name"), 255, required="Column name"),
+            position=_int(col.get("position"), len(col_ids)),
+            color=_color(col.get("color"), "#6B7280"),
+            wip_limit=_int(col.get("wip_limit"), None, lo=1) if col.get("wip_limit") else None,
         ))
         col_ids.append(r.inserted_primary_key[0])
 
     label_ids_by_name: dict[str, int] = {}
-    for label in data.get("labels") or []:
+    for label in labels_in:
+        label_name = _text(label.get("name"), 100, required="Label name")
         r = conn.execute(labels.insert().values(
             board_id=board_id,
-            name=label["name"],
-            color=label.get("color", "#3B82F6"),
-            position=label.get("position", len(label_ids_by_name)),
+            name=label_name,
+            color=_color(label.get("color"), "#3B82F6"),
+            position=_int(label.get("position"), len(label_ids_by_name)),
         ))
-        label_ids_by_name[label["name"]] = r.inserted_primary_key[0]
+        label_ids_by_name[label_name] = r.inserted_primary_key[0]
 
-    email_to_user: dict[str, int] = {}
-    for card in data.get("cards") or []:
-        email = card.get("assignee_email")
-        if email and email not in email_to_user:
-            row = conn.execute(
-                select(users.c.id).where(users.c.email == email).limit(1)
-            ).first()
-            if row:
-                email_to_user[email] = row._mapping["id"]
+    # The importing user is the only member of the new board, so only cards
+    # assigned to them keep their assignee; assigning other users would give
+    # them cards on a board they cannot see.
+    importer_row = conn.execute(
+        select(users.c.email).where(users.c.id == user_id).limit(1)
+    ).first()
+    importer_email = importer_row._mapping["email"] if importer_row else None
 
-    for card in data.get("cards") or []:
-        col_idx = card.get("column_index", 0)
+    for card in cards_in:
+        col_idx = _int(card.get("column_index"), 0, lo=0)
         column_id = (
             col_ids[col_idx] if col_idx < len(col_ids) else (col_ids[0] if col_ids else None)
         )
@@ -291,56 +348,70 @@ def import_board_json(
             continue
 
         due_raw = card.get("due_date")
-        due_date = date.fromisoformat(due_raw) if due_raw else None
-        assignee = email_to_user.get(card.get("assignee_email") or "")
+        try:
+            due_date = date.fromisoformat(due_raw) if due_raw else None
+        except (TypeError, ValueError):
+            due_date = None
 
         r = conn.execute(cards.insert().values(
             board_id=board_id,
             column_id=column_id,
-            title=card["title"],
-            description=card.get("description"),
-            position=card.get("position", 0),
-            priority=card.get("priority", 0),
+            title=_text(card.get("title"), 500, required="Card title"),
+            description=_text(card.get("description"), 100_000),
+            position=_int(card.get("position"), 0),
+            priority=_int(card.get("priority"), 0, lo=0, hi=4),
             due_date=due_date,
-            assigned_to=assignee,
+            assigned_to=(
+                user_id
+                if importer_email and card.get("assignee_email") == importer_email
+                else None
+            ),
             completed=bool(card.get("completed")),
             created_by=user_id,
         ))
         card_id = r.inserted_primary_key[0]
 
-        for label_name in card.get("labels") or []:
-            lid = label_ids_by_name.get(label_name)
-            if lid:
-                conn.execute(card_labels.insert().values(card_id=card_id, label_id=lid))
+        card_label_names = card.get("labels") or []
+        if isinstance(card_label_names, list):
+            seen: set[int] = set()
+            for label_name in card_label_names:
+                lid = label_ids_by_name.get(label_name) if isinstance(label_name, str) else None
+                if lid and lid not in seen:
+                    seen.add(lid)
+                    conn.execute(card_labels.insert().values(card_id=card_id, label_id=lid))
 
-        for cl in card.get("checklists") or []:
+        for cl in _list_of_dicts(card.get("checklists"), "checklists"):
             cl_r = conn.execute(checklists.insert().values(
                 card_id=card_id,
-                title=cl.get("title", "Checklist"),
-                position=cl.get("position", 0),
+                title=_text(cl.get("title"), 255) or "Checklist",
+                position=_int(cl.get("position"), 0),
             ))
             cl_id = cl_r.inserted_primary_key[0]
-            for item in cl.get("items") or []:
+            for item in _list_of_dicts(cl.get("items"), "checklist items"):
+                item_text = _text(item.get("text"), 500)
+                if not item_text:
+                    continue
                 conn.execute(checklist_items.insert().values(
                     checklist_id=cl_id,
-                    text=item["text"],
+                    text=item_text,
                     checked=bool(item.get("checked")),
-                    position=item.get("position", 0),
+                    position=_int(item.get("position"), 0),
                 ))
 
-        for cm in card.get("comments") or []:
-            author_id = user_id
+        for cm in _list_of_dicts(card.get("comments"), "comments"):
+            body = _text(cm.get("body"), 100_000)
+            if not body:
+                continue
+            # Comments are attributed to the importing user (an import file
+            # must not be able to post as someone else); the original author
+            # is kept as a note.
             author_email = cm.get("author_email")
-            if author_email:
-                row = conn.execute(
-                    select(users.c.id).where(users.c.email == author_email).limit(1)
-                ).first()
-                if row:
-                    author_id = row._mapping["id"]
+            if isinstance(author_email, str) and author_email and author_email != importer_email:
+                body = f"[{author_email[:255]}] {body}"
             conn.execute(comments.insert().values(
                 card_id=card_id,
-                user_id=author_id,
-                body=cm["body"],
+                user_id=user_id,
+                body=body,
             ))
 
     return board_id, slug

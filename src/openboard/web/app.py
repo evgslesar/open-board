@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import json
+import re
+import shutil
 from calendar import monthrange
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Annotated
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
@@ -15,22 +18,23 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from openboard.bootstrap import init_engine
 from openboard.config import get_settings
-from openboard.core.context import RequestContext
-from openboard.core.naming import unique_slug
-from openboard.core.security import (
-    AuthenticationError,
-    PermissionDenied,
-    assert_not_last_admin,
-    authenticate,
-    email_exists,
-    hash_password,
-    load_user_context,
-    next_avatar_color,
-    require_board_access,
-    verify_password,
+from openboard.core.activity import (
+    fetch_activity_entries,
+    format_activity_text,
+    group_activity_by_day,
+)
+from openboard.core.audit import log_audit
+from openboard.core.board_io import export_board_csv, export_board_json, import_board_json
+from openboard.core.board_templates import (
+    create_board_from_template,
+    list_templates,
+    save_board_as_template,
 )
 from openboard.core.comments import render_comment_body
+from openboard.core.context import RequestContext
+from openboard.core.naming import unique_slug
 from openboard.core.notifications import (
+    ensure_board_watcher,
     ensure_card_watcher,
     fetch_notifications,
     get_card_watchers,
@@ -44,26 +48,26 @@ from openboard.core.notifications import (
     notify_mentions,
     remove_board_watcher,
     remove_card_watcher,
+    remove_user_watches_on_board,
     unread_count,
-    ensure_board_watcher,
 )
-from openboard.core.activity import (
-    fetch_activity_entries,
-    format_activity_text,
-    group_activity_by_day,
-)
-from openboard.core.audit import log_audit
 from openboard.core.search import global_search
+from openboard.core.security import (
+    AuthenticationError,
+    PermissionDenied,
+    assert_not_last_admin,
+    authenticate,
+    email_exists,
+    hash_password,
+    load_user_context,
+    next_avatar_color,
+    require_board_access,
+    verify_password,
+)
 from openboard.core.stats import (
     build_chart_payload,
     card_status_summary,
     cards_by_assignee,
-)
-from openboard.core.board_io import export_board_csv, export_board_json, import_board_json
-from openboard.core.board_templates import (
-    create_board_from_template,
-    list_templates,
-    save_board_as_template,
 )
 from openboard.db import transaction
 from openboard.i18n import compile_translation_catalogs, supported_locales
@@ -74,7 +78,6 @@ from openboard.web.locale import (
     translator,
 )
 
-import json
 
 def _table(connection, name: str):
     return connection.engine._openboard_metadata.tables[name]
@@ -111,10 +114,55 @@ templates = Jinja2Templates(
     directory=str(Path(__file__).resolve().parent / "templates"),
     context_processors=[_locale_context_processor],
 )
-templates.env.filters["tojson"] = lambda value: Markup(
-    json.dumps(value, ensure_ascii=False)
-)
+def _tojson_filter(value) -> Markup:
+    """Serialize ``value`` to JSON that is safe to embed in HTML.
+
+    ``<``, ``>``, ``&`` and ``'`` are emitted as unicode escapes so user data
+    cannot close a ``<script>`` block (``</script>``) or break out of a
+    single-quoted HTML attribute.
+    """
+    dumped = (
+        json.dumps(value, ensure_ascii=False, default=str)
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("&", "\\u0026")
+        .replace("'", "\\u0027")
+    )
+    return Markup(dumped)
+
+
+templates.env.filters["tojson"] = _tojson_filter
 templates.env.filters["comment_html"] = render_comment_body
+
+_HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+
+
+def _valid_color(value: str | None, default: str | None) -> str | None:
+    """Return ``value`` if it is a ``#RRGGBB`` color, else ``default``.
+
+    Colors are rendered inside ``style="..."`` attributes, so anything other
+    than a strict hex color would allow CSS injection.
+    """
+    value = (value or "").strip()
+    return value if _HEX_COLOR_RE.match(value) else default
+
+
+def _parse_wip_limit(raw: str | None) -> int | None:
+    """Parse a WIP limit form value: a positive integer, otherwise ``None``."""
+    try:
+        value = int((raw or "").strip())
+    except ValueError:
+        return None
+    return value if value > 0 else None
+
+
+async def _read_json_object(request: Request) -> dict | None:
+    """Parse the request body as a JSON object; ``None`` if invalid or not a dict."""
+    try:
+        data = json.loads(await request.body())
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return None
+    return data if isinstance(data, dict) else None
 
 
 async def current_context(request: Request) -> RequestContext:
@@ -130,7 +178,15 @@ CurrentContext = Annotated[RequestContext, Depends(current_context)]
 
 
 def safe_redirect_path(next_path: str | None) -> str:
-    if not next_path or not next_path.startswith("/") or next_path.startswith("//"):
+    """Return ``next_path`` only if it is a same-site relative path.
+
+    Browsers treat ``\\`` like ``/``, so ``/\\evil.com`` is a protocol-relative
+    URL pointing at another host; control characters are stripped by browsers
+    too. Both are rejected.
+    """
+    if not next_path or not next_path.startswith("/"):
+        return "/"
+    if any(ord(ch) < 32 or ch == "\\" for ch in next_path) or next_path.startswith("//"):
         return "/"
     return next_path
 
@@ -157,7 +213,6 @@ def _wants_json(request: Request) -> bool:
 
 def toast_redirect(path: str, message: str) -> RedirectResponse:
     """Redirect with a toast message surfaced via the ?toast= query parameter."""
-    from urllib.parse import quote
     sep = "&" if "?" in path else "?"
     return RedirectResponse(f"{path}{sep}toast={quote(message)}", status_code=303)
 
@@ -175,25 +230,37 @@ def _user_boards(conn, user_id: int, include_archived: bool = False) -> list[dic
 
     q = select(boards).where(boards.c.id.in_(board_ids))
     if not include_archived:
-        q = q.where(boards.c.archived == False)
+        q = q.where(boards.c.archived.is_(False))
     q = q.order_by(boards.c.position, boards.c.name)
     rows = conn.execute(q).all()
+    if not rows:
+        return []
+    ids = [row._mapping["id"] for row in rows]
+
+    # One grouped query per table instead of two queries per board: this
+    # helper feeds the sidebar on nearly every page.
+    col_counts = {
+        r._mapping["board_id"]: r._mapping["cnt"]
+        for r in conn.execute(
+            select(columns.c.board_id, func.count().label("cnt"))
+            .where(and_(columns.c.board_id.in_(ids), columns.c.archived.is_(False)))
+            .group_by(columns.c.board_id)
+        ).all()
+    }
+    card_counts = {
+        r._mapping["board_id"]: r._mapping["cnt"]
+        for r in conn.execute(
+            select(cards.c.board_id, func.count().label("cnt"))
+            .where(and_(cards.c.board_id.in_(ids), cards.c.archived.is_(False)))
+            .group_by(cards.c.board_id)
+        ).all()
+    }
 
     result = []
     for row in rows:
         m = dict(row._mapping)
-        col_count = conn.execute(
-            select(func.count()).select_from(columns).where(
-                and_(columns.c.board_id == m["id"], columns.c.archived == False)
-            )
-        ).scalar() or 0
-        card_count = conn.execute(
-            select(func.count()).select_from(cards).where(
-                and_(cards.c.board_id == m["id"], cards.c.archived == False)
-            )
-        ).scalar() or 0
-        m["column_count"] = col_count
-        m["card_count"] = card_count
+        m["column_count"] = col_counts.get(m["id"], 0)
+        m["card_count"] = card_counts.get(m["id"], 0)
         result.append(m)
     return result
 
@@ -222,15 +289,15 @@ def _dashboard_stats(conn, user_id: int) -> dict:
 
     my_cards = conn.execute(
         select(func.count()).select_from(cards).where(
-            and_(cards.c.assigned_to == user_id, cards.c.completed == False, cards.c.archived == False)
+            and_(cards.c.assigned_to == user_id, cards.c.completed.is_(False), cards.c.archived.is_(False))
         )
     ).scalar() or 0
 
     overdue = conn.execute(
         select(func.count()).select_from(cards).where(
             and_(
-                cards.c.assigned_to == user_id, cards.c.completed == False,
-                cards.c.archived == False, cards.c.due_date < today, cards.c.due_date.isnot(None),
+                cards.c.assigned_to == user_id, cards.c.completed.is_(False),
+                cards.c.archived.is_(False), cards.c.due_date < today, cards.c.due_date.isnot(None),
             )
         )
     ).scalar() or 0
@@ -238,7 +305,7 @@ def _dashboard_stats(conn, user_id: int) -> dict:
     completed_week = conn.execute(
         select(func.count()).select_from(cards).where(
             and_(
-                cards.c.completed_by == user_id, cards.c.completed == True,
+                cards.c.completed_by == user_id, cards.c.completed.is_(True),
                 cards.c.completed_at >= week_ago,
             )
         )
@@ -265,6 +332,31 @@ def _board_members(conn, board_id: int) -> list[dict]:
     return [dict(r._mapping) for r in rows]
 
 
+def _board_members_full(conn, board_id: int) -> list[dict]:
+    """Board members with email and role — used on the board settings page."""
+    members_t = _table(conn, "sys_board_members")
+    users_t = _table(conn, "sys_users")
+    rows = conn.execute(
+        select(
+            users_t.c.id, users_t.c.name, users_t.c.email, users_t.c.avatar_color,
+            members_t.c.role, members_t.c.joined_at,
+        )
+        .select_from(members_t.join(users_t, members_t.c.user_id == users_t.c.id))
+        .where(members_t.c.board_id == board_id)
+        .order_by(users_t.c.name)
+    ).all()
+    return [dict(r._mapping) for r in rows]
+
+
+def _board_owner_count(conn, board_id: int) -> int:
+    members_t = _table(conn, "sys_board_members")
+    return conn.execute(
+        select(func.count()).select_from(members_t).where(
+            and_(members_t.c.board_id == board_id, members_t.c.role == "owner")
+        )
+    ).scalar() or 0
+
+
 def _enrich_board_cards(conn, board_id: int, *, card_aging: bool = False) -> tuple[list[dict], list[dict], list[dict]]:
     """Load columns with enriched cards and board labels for a kanban board."""
     columns_t = _table(conn, "columns")
@@ -273,11 +365,11 @@ def _enrich_board_cards(conn, board_id: int, *, card_aging: bool = False) -> tup
     users_t = _table(conn, "sys_users")
 
     cols = conn.execute(
-        select(columns_t).where(and_(columns_t.c.board_id == board_id, columns_t.c.archived == False))
+        select(columns_t).where(and_(columns_t.c.board_id == board_id, columns_t.c.archived.is_(False)))
         .order_by(columns_t.c.position)
     ).all()
     all_cards = conn.execute(
-        select(cards_t).where(and_(cards_t.c.board_id == board_id, cards_t.c.archived == False))
+        select(cards_t).where(and_(cards_t.c.board_id == board_id, cards_t.c.archived.is_(False)))
         .order_by(cards_t.c.position)
     ).all()
     board_labels = conn.execute(
@@ -383,7 +475,7 @@ def _enrich_board_cards(conn, board_id: int, *, card_aging: bool = False) -> tup
         cd["cards"] = cards_by_col.get(cd["id"], [])
         cols_data.append(cd)
 
-    return cols_data, [dict(l._mapping) for l in board_labels], card_ids
+    return cols_data, [dict(label._mapping) for label in board_labels], card_ids
 
 
 def _parse_month(month_str: str | None) -> tuple[int, int]:
@@ -392,7 +484,14 @@ def _parse_month(month_str: str | None) -> tuple[int, int]:
         return today.year, today.month
     try:
         parts = month_str.split("-")
-        return int(parts[0]), int(parts[1])
+        year, month = int(parts[0]), int(parts[1])
+        if not 1 <= month <= 12:
+            raise ValueError(f"month out of range: {month}")
+        # Keep a margin so the calendar grid (which spills into the
+        # neighbouring months) never leaves the range supported by `date`.
+        if not 1900 <= year <= 9000:
+            raise ValueError(f"year out of range: {year}")
+        return year, month
     except (ValueError, IndexError):
         return today.year, today.month
 
@@ -466,7 +565,7 @@ def _column_for_board(conn, board_id: int, column_id: int) -> dict | None:
             and_(
                 columns_t.c.id == column_id,
                 columns_t.c.board_id == board_id,
-                columns_t.c.archived == False,  # noqa: E712
+                columns_t.c.archived.is_(False),
             )
         )
         .limit(1)
@@ -597,6 +696,16 @@ def create_app() -> FastAPI:
     app.state.engine = engine
     app.state.metadata = metadata
 
+    @app.middleware("http")
+    async def security_headers(request: Request, call_next):
+        response = await call_next(request)
+        # Attachments are served with the uploader-supplied MIME type, so
+        # forbid content sniffing; also disallow framing (clickjacking).
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "same-origin")
+        return response
+
     @app.exception_handler(AuthenticationError)
     async def on_auth_error(request: Request, _exc: AuthenticationError):
         # Drop a stale session (e.g. deactivated user) so the login page
@@ -604,10 +713,13 @@ def create_app() -> FastAPI:
         request.session.clear()
         if _wants_json(request):
             return JSONResponse({"ok": False, "error": "Not authenticated"}, status_code=401)
+        # Only GET pages make sense to come back to after logging in.
+        if request.method != "GET":
+            return RedirectResponse("/login", status_code=303)
         next_path = request.url.path
         if request.url.query:
             next_path = f"{next_path}?{request.url.query}"
-        return RedirectResponse(f"/login?next={next_path}", status_code=303)
+        return RedirectResponse(f"/login?next={quote(next_path, safe='/')}", status_code=303)
 
     @app.exception_handler(PermissionDenied)
     async def on_permission_denied(request: Request, exc: PermissionDenied):
@@ -619,11 +731,16 @@ def create_app() -> FastAPI:
 
     @app.get("/login", response_class=HTMLResponse)
     def login_form(request: Request, next: str = "/"):
-        return templates.TemplateResponse(request, "login.html", {"next": next, "error": None})
+        return templates.TemplateResponse(
+            request, "login.html", {"next": safe_redirect_path(next), "error": None}
+        )
 
     @app.post("/login")
     async def login(request: Request, next: str = "/"):
         form = dict(await request.form())
+        # The login form carries ``next`` as a hidden field; the query string
+        # is kept as a fallback for direct POSTs.
+        next = safe_redirect_path(form.get("next") or next)
         email = form.get("email", "").strip()
         password = form.get("password", "")
         try:
@@ -632,6 +749,7 @@ def create_app() -> FastAPI:
         except AuthenticationError:
             _ = get_translator(request)
             return templates.TemplateResponse(request, "login.html", {"next": next, "error": _("Invalid email or password")}, status_code=401)
+        request.session.clear()
         request.session["user_id"] = user["id"]
         # Apply the user's saved locale as a cookie on first login (so the
         # interface matches their preference even if they never switched).
@@ -720,7 +838,7 @@ def create_app() -> FastAPI:
         if not name:
             return templates.TemplateResponse(request, "board_form.html", {"board": {"name": name, "description": form.get("description", "")}, "is_new": True, "error": _("Name required"), "context": context}, status_code=400)
         description = form.get("description", "").strip()
-        bg_color = form.get("background_color", "").strip() or None
+        bg_color = _valid_color(form.get("background_color"), None)
         voting_enabled = form.get("voting_enabled") == "1"
         card_aging_enabled = form.get("card_aging_enabled") == "1"
         with transaction(engine) as conn:
@@ -740,7 +858,8 @@ def create_app() -> FastAPI:
             board = _board_with_access(conn, context, slug, min_role="owner")
             if board is None:
                 return templates.TemplateResponse(request, "error.html", {"message": _("Board not found"), "context": context}, status_code=404)
-        return templates.TemplateResponse(request, "board_form.html", {"board": board, "is_new": False, "context": context})
+            board_members = _board_members_full(conn, board["id"])
+        return templates.TemplateResponse(request, "board_form.html", {"board": board, "is_new": False, "context": context, "board_members": board_members})
 
     @app.post("/boards/{slug}/edit")
     async def board_update(request: Request, slug: str, context: CurrentContext):
@@ -748,13 +867,23 @@ def create_app() -> FastAPI:
         form = dict(await request.form())
         name = form.get("name", "").strip()
         description = form.get("description", "").strip()
-        bg_color = form.get("background_color", "").strip() or None
+        bg_color = _valid_color(form.get("background_color"), None)
         voting_enabled = form.get("voting_enabled") == "1"
         card_aging_enabled = form.get("card_aging_enabled") == "1"
         with transaction(engine) as conn:
             board = _board_with_access(conn, context, slug, min_role="owner")
             if board is None:
                 return templates.TemplateResponse(request, "error.html", {"message": _("Board not found"), "context": context}, status_code=404)
+            if not name:
+                form_board = {**board, "name": name, "description": description,
+                              "background_color": bg_color,
+                              "voting_enabled": voting_enabled,
+                              "card_aging_enabled": card_aging_enabled}
+                return templates.TemplateResponse(request, "board_form.html", {
+                    "board": form_board, "is_new": False,
+                    "error": _("Name required"), "context": context,
+                    "board_members": _board_members_full(conn, board["id"]),
+                }, status_code=400)
             boards_t = _table(conn, "sys_boards")
             conn.execute(boards_t.update().where(boards_t.c.id == board["id"]).values(name=name, description=description or None, background_color=bg_color, voting_enabled=voting_enabled, card_aging_enabled=card_aging_enabled))
             log_audit(conn, context, "board", "updated board", board_id=board["id"], object_id=board["id"], after={"name": name})
@@ -833,8 +962,6 @@ def create_app() -> FastAPI:
             conn.execute(members_t.delete().where(members_t.c.board_id == bid))
             conn.execute(boards_t.delete().where(boards_t.c.id == bid))
         if deleted_slug:
-            import shutil
-
             shutil.rmtree(Path(settings.upload_dir) / deleted_slug, ignore_errors=True)
         return RedirectResponse("/", status_code=303)
 
@@ -885,18 +1012,117 @@ def create_app() -> FastAPI:
             return toast_redirect("/templates", _("Choose a JSON file to import"))
         raw = await upload.read()
         try:
-            data = json.loads(raw.decode("utf-8"))
+            data = json.loads(raw.decode("utf-8-sig"))
         except (UnicodeDecodeError, json.JSONDecodeError):
+            return toast_redirect("/templates", _("Invalid JSON file"))
+        if not isinstance(data, dict):
             return toast_redirect("/templates", _("Invalid JSON file"))
         try:
             with transaction(engine) as conn:
                 board_id, slug = import_board_json(conn, context.user_id, data)
                 log_audit(conn, context, "board", "imported board",
                           board_id=board_id, object_id=board_id,
-                          after={"name": data.get("board", {}).get("name")})
+                          after={"name": slug})
         except ValueError as exc:
-            return toast_redirect("/templates", str(exc))
+            return toast_redirect("/templates", _(str(exc)))
         return toast_redirect(f"/boards/{slug}", _("Board imported"))
+
+    # --- Board members ---
+
+    @app.post("/boards/{slug}/members/add")
+    async def board_member_add(request: Request, slug: str, context: CurrentContext):
+        _ = get_translator(request, context.locale)
+        form = dict(await request.form())
+        email_addr = form.get("email", "").strip().lower()
+        role = form.get("role", "editor")
+        if role not in ("owner", "editor", "viewer"):
+            role = "editor"
+        with transaction(engine) as conn:
+            board = _board_with_access(conn, context, slug, min_role="owner")
+            if board is None:
+                return RedirectResponse("/", status_code=303)
+            if not email_addr:
+                return toast_redirect(f"/boards/{slug}/edit", _("Email is required"))
+            users_t = _table(conn, "sys_users")
+            user_row = conn.execute(
+                select(users_t.c.id).where(
+                    and_(users_t.c.email == email_addr, users_t.c.is_active.is_(True))
+                ).limit(1)
+            ).first()
+            if user_row is None:
+                return toast_redirect(
+                    f"/boards/{slug}/edit",
+                    _("No active user with email {email}").format(email=email_addr),
+                )
+            member_id = user_row._mapping["id"]
+            members_t = _table(conn, "sys_board_members")
+            existing = conn.execute(
+                select(members_t.c.user_id).where(
+                    and_(members_t.c.board_id == board["id"], members_t.c.user_id == member_id)
+                ).limit(1)
+            ).first()
+            if existing is not None:
+                return toast_redirect(f"/boards/{slug}/edit", _("User is already a member"))
+            conn.execute(members_t.insert().values(
+                board_id=board["id"], user_id=member_id, role=role,
+            ))
+            log_audit(conn, context, "board", "added member", board_id=board["id"],
+                      object_id=member_id, after={"user_id": member_id, "role": role})
+        return toast_redirect(f"/boards/{slug}/edit", _("Member added"))
+
+    @app.post("/boards/{slug}/members/{member_id}/remove")
+    def board_member_remove(request: Request, slug: str, member_id: int, context: CurrentContext):
+        _ = get_translator(request, context.locale)
+        with transaction(engine) as conn:
+            board = _board_with_access(conn, context, slug, min_role="owner")
+            if board is None:
+                return RedirectResponse("/", status_code=303)
+            members_t = _table(conn, "sys_board_members")
+            row = conn.execute(
+                select(members_t.c.role).where(
+                    and_(members_t.c.board_id == board["id"], members_t.c.user_id == member_id)
+                ).limit(1)
+            ).first()
+            if row is None:
+                return toast_redirect(f"/boards/{slug}/edit", _("Member not found"))
+            if row._mapping["role"] == "owner" and _board_owner_count(conn, board["id"]) <= 1:
+                return toast_redirect(f"/boards/{slug}/edit", _("Cannot remove the last owner"))
+            conn.execute(members_t.delete().where(
+                and_(members_t.c.board_id == board["id"], members_t.c.user_id == member_id)
+            ))
+            remove_user_watches_on_board(conn, board["id"], member_id)
+            log_audit(conn, context, "board", "removed member",
+                      board_id=board["id"], object_id=member_id)
+        return toast_redirect(f"/boards/{slug}/edit", _("Member removed"))
+
+    @app.post("/boards/{slug}/members/{member_id}/role")
+    async def board_member_role(request: Request, slug: str, member_id: int, context: CurrentContext):
+        _ = get_translator(request, context.locale)
+        form = dict(await request.form())
+        role = form.get("role", "")
+        if role not in ("owner", "editor", "viewer"):
+            return toast_redirect(f"/boards/{slug}/edit", _("Invalid role"))
+        with transaction(engine) as conn:
+            board = _board_with_access(conn, context, slug, min_role="owner")
+            if board is None:
+                return RedirectResponse("/", status_code=303)
+            members_t = _table(conn, "sys_board_members")
+            row = conn.execute(
+                select(members_t.c.role).where(
+                    and_(members_t.c.board_id == board["id"], members_t.c.user_id == member_id)
+                ).limit(1)
+            ).first()
+            if row is None:
+                return toast_redirect(f"/boards/{slug}/edit", _("Member not found"))
+            if (row._mapping["role"] == "owner" and role != "owner"
+                    and _board_owner_count(conn, board["id"]) <= 1):
+                return toast_redirect(f"/boards/{slug}/edit", _("Cannot demote the last owner"))
+            conn.execute(members_t.update().where(
+                and_(members_t.c.board_id == board["id"], members_t.c.user_id == member_id)
+            ).values(role=role))
+            log_audit(conn, context, "board", "changed member role", board_id=board["id"],
+                      object_id=member_id, after={"role": role})
+        return toast_redirect(f"/boards/{slug}/edit", _("Role updated"))
 
     @app.get("/templates", response_class=HTMLResponse)
     def templates_page(request: Request, context: CurrentContext):
@@ -966,7 +1192,7 @@ def create_app() -> FastAPI:
             cards_t = _table(conn, "cards")
             all_cards = conn.execute(
                 select(cards_t).where(
-                    and_(cards_t.c.board_id == board["id"], cards_t.c.archived == False)
+                    and_(cards_t.c.board_id == board["id"], cards_t.c.archived.is_(False))
                 ).order_by(cards_t.c.title)
             ).all()
 
@@ -992,15 +1218,14 @@ def create_app() -> FastAPI:
     @app.post("/boards/{slug}/cards/{card_id}/calendar-due")
     async def card_calendar_due(request: Request, slug: str, card_id: int, context: CurrentContext):
         from datetime import datetime as _dt
-        try:
-            data = json.loads(await request.body())
-        except json.JSONDecodeError:
+        data = await _read_json_object(request)
+        if data is None:
             return JSONResponse({"ok": False, "error": "Invalid JSON"}, status_code=400)
         due_str = data.get("due_date")
         due_val = None
         if due_str:
             try:
-                due_val = _dt.strptime(due_str, "%Y-%m-%d").date()
+                due_val = _dt.strptime(str(due_str), "%Y-%m-%d").date()
             except ValueError:
                 return JSONResponse(
                     {"ok": False, "error": "Invalid due_date"},
@@ -1027,9 +1252,8 @@ def create_app() -> FastAPI:
     async def column_create(request: Request, slug: str, context: CurrentContext):
         form = dict(await request.form())
         name = form.get("name", "").strip()
-        color = form.get("color", "#6B7280")
-        wip_raw = form.get("wip_limit", "").strip()
-        wip = int(wip_raw) if wip_raw.isdigit() else None
+        color = _valid_color(form.get("color"), "#6B7280")
+        wip = _parse_wip_limit(form.get("wip_limit"))
         if not name:
             return RedirectResponse(f"/boards/{slug}", status_code=303)
         with transaction(engine) as conn:
@@ -1048,13 +1272,15 @@ def create_app() -> FastAPI:
     async def column_edit(request: Request, slug: str, col_id: int, context: CurrentContext):
         form = dict(await request.form())
         name = form.get("name", "").strip()
-        color = form.get("color", "#6B7280")
-        wip_raw = form.get("wip_limit", "").strip()
-        wip = int(wip_raw) if wip_raw.isdigit() else None
+        color = _valid_color(form.get("color"), "#6B7280")
+        wip = _parse_wip_limit(form.get("wip_limit"))
         with transaction(engine) as conn:
             board = _board_with_access(conn, context, slug, min_role="editor")
-            if board is None or _column_for_board(conn, board["id"], col_id) is None:
+            col = None if board is None else _column_for_board(conn, board["id"], col_id)
+            if col is None:
                 return RedirectResponse(f"/boards/{slug}", status_code=303)
+            # Keep the current name rather than blanking the column header.
+            name = name or col["name"]
             columns_t = _table(conn, "columns")
             conn.execute(columns_t.update().where(columns_t.c.id == col_id).values(name=name, color=color, wip_limit=wip))
             log_audit(conn, context, "column", "renamed column", board_id=board["id"], object_id=col_id, after={"name": name})
@@ -1087,7 +1313,7 @@ def create_app() -> FastAPI:
                 .where(
                     and_(
                         cards_t.c.column_id == col_id,
-                        cards_t.c.archived == False,  # noqa: E712
+                        cards_t.c.archived.is_(False),
                     )
                 )
                 .values(archived=True, archived_at=archived_at)
@@ -1103,9 +1329,8 @@ def create_app() -> FastAPI:
 
     @app.post("/boards/{slug}/columns/reorder")
     async def column_reorder(request: Request, slug: str, context: CurrentContext):
-        try:
-            data = json.loads(await request.body())
-        except json.JSONDecodeError:
+        data = await _read_json_object(request)
+        if data is None:
             return JSONResponse({"ok": False, "error": "Invalid JSON"}, status_code=400)
         order = data.get("order", [])
         if not isinstance(order, list):
@@ -1187,11 +1412,18 @@ def create_app() -> FastAPI:
             checklists_t = _table(conn, "checklists")
             checklist_items_t = _table(conn, "checklist_items")
             checklists = conn.execute(select(checklists_t).where(checklists_t.c.card_id == card_id).order_by(checklists_t.c.position)).all()
+            items_by_checklist: dict[int, list[dict]] = {}
+            if checklists:
+                for item in conn.execute(
+                    select(checklist_items_t)
+                    .where(checklist_items_t.c.checklist_id.in_([cl._mapping["id"] for cl in checklists]))
+                    .order_by(checklist_items_t.c.position, checklist_items_t.c.id)
+                ).all():
+                    items_by_checklist.setdefault(item._mapping["checklist_id"], []).append(dict(item._mapping))
             checklist_data = []
             for cl in checklists:
                 cl_m = dict(cl._mapping)
-                items = conn.execute(select(checklist_items_t).where(checklist_items_t.c.checklist_id == cl_m["id"]).order_by(checklist_items_t.c.position)).all()
-                cl_m["item_list"] = [dict(i._mapping) for i in items]
+                cl_m["item_list"] = items_by_checklist.get(cl_m["id"], [])
                 checked = sum(1 for i in cl_m["item_list"] if i["checked"])
                 cl_m["progress"] = f"{checked}/{len(cl_m['item_list'])}"
                 checklist_data.append(cl_m)
@@ -1230,7 +1462,7 @@ def create_app() -> FastAPI:
             ).all()
 
         return templates.TemplateResponse(request, "card_modal.html", {
-            "card": card, "all_labels": [dict(l._mapping) for l in all_labels],
+            "card": card, "all_labels": [dict(label._mapping) for label in all_labels],
             "card_label_ids": card_label_ids, "comments": [dict(c._mapping) for c in comments],
             "attachments": [dict(a._mapping) for a in attachments],
             "checklists": checklist_data,
@@ -1262,9 +1494,8 @@ def create_app() -> FastAPI:
 
     @app.post("/boards/{slug}/cards/{card_id}/move")
     async def card_move(request: Request, slug: str, card_id: int, context: CurrentContext):
-        try:
-            data = json.loads(await request.body())
-        except json.JSONDecodeError:
+        data = await _read_json_object(request)
+        if data is None:
             return JSONResponse({"ok": False, "error": "Invalid JSON"}, status_code=400)
         raw_col = data.get("column_id")
         if raw_col is None:
@@ -1284,23 +1515,48 @@ def create_app() -> FastAPI:
             m = _card_for_board(conn, board["id"], card_id)
             if m is None:
                 return JSONResponse({"ok": False, "error": "Card not found"}, status_code=404)
-            notify_card_moved(
-                conn,
-                card_id=card_id,
-                actor_id=context.user_id,
-                board_id=m["board_id"],
-                card_title=m["title"],
-            )
-            columns_t = _table(conn, "columns")
-            from_row = conn.execute(select(columns_t.c.name).where(columns_t.c.id == m["column_id"]).limit(1)).first()
-            to_row = conn.execute(select(columns_t.c.name).where(columns_t.c.id == new_col).limit(1)).first()
-            from_col = from_row._mapping["name"] if from_row else "?"
-            to_col = to_row._mapping["name"] if to_row else "?"
-            conn.execute(cards_t.update().where(cards_t.c.id == card_id).values(column_id=new_col, position=new_pos))
-            log_audit(
-                conn, context, "card", "moved card", board_id=board["id"], object_id=card_id,
-                after={"title": m["title"], "from_column": from_col, "to_column": to_col, "column_id": new_col},
-            )
+            old_col = m["column_id"]
+
+            # Re-number the target column so the card lands exactly at the
+            # requested index; otherwise positions collide with the cards
+            # already there and the order is lost on reload.
+            siblings = [
+                r._mapping["id"]
+                for r in conn.execute(
+                    select(cards_t.c.id)
+                    .where(and_(
+                        cards_t.c.column_id == new_col,
+                        cards_t.c.archived.is_(False),
+                        cards_t.c.id != card_id,
+                    ))
+                    .order_by(cards_t.c.position, cards_t.c.id)
+                ).all()
+            ]
+            siblings.insert(min(max(new_pos, 0), len(siblings)), card_id)
+            for pos, cid in enumerate(siblings):
+                values = {"position": pos}
+                if cid == card_id:
+                    values["column_id"] = new_col
+                conn.execute(cards_t.update().where(cards_t.c.id == cid).values(**values))
+
+            if old_col != new_col:
+                columns_t = _table(conn, "columns")
+                from_row = conn.execute(select(columns_t.c.name).where(columns_t.c.id == old_col).limit(1)).first()
+                to_row = conn.execute(select(columns_t.c.name).where(columns_t.c.id == new_col).limit(1)).first()
+                from_col = from_row._mapping["name"] if from_row else "?"
+                to_col = to_row._mapping["name"] if to_row else "?"
+                notify_card_moved(
+                    conn,
+                    card_id=card_id,
+                    actor_id=context.user_id,
+                    board_id=m["board_id"],
+                    card_title=m["title"],
+                )
+                log_audit(
+                    conn, context, "card", "moved card", board_id=board["id"], object_id=card_id,
+                    after={"title": m["title"], "from_column": from_col, "to_column": to_col,
+                           "column_id": new_col, "from_column_id": old_col},
+                )
         return JSONResponse({"ok": True})
 
     @app.post("/boards/{slug}/cards/{card_id}/assign")
@@ -1412,6 +1668,7 @@ def create_app() -> FastAPI:
 
     @app.post("/boards/{slug}/cards/{card_id}/delete")
     def card_delete(slug: str, card_id: int, context: CurrentContext):
+        files_to_remove: list[str] = []
         with transaction(engine) as conn:
             board = _board_with_access(conn, context, slug, min_role="editor")
             if board is None:
@@ -1421,6 +1678,13 @@ def create_app() -> FastAPI:
                 return RedirectResponse(f"/boards/{slug}", status_code=303)
             cards_t = _table(conn, "cards")
             log_audit(conn, context, "card", "deleted card", board_id=board["id"], object_id=card_id, before={"title": card["title"]})
+            att_t = _table(conn, "attachments")
+            files_to_remove = [
+                r._mapping["stored_filename"]
+                for r in conn.execute(
+                    select(att_t.c.stored_filename).where(att_t.c.card_id == card_id)
+                ).all()
+            ]
             # Remove dependent rows explicitly so deletion works on databases
             # that predate the ondelete=CASCADE schema (and as a belt-and-
             # suspenders alongside the cascading FKs).
@@ -1439,6 +1703,13 @@ def create_app() -> FastAPI:
                 conn.execute(cl_items_t.delete().where(cl_items_t.c.checklist_id.in_(cl_ids)))
             conn.execute(checklists_t.delete().where(checklists_t.c.card_id == card_id))
             conn.execute(cards_t.delete().where(cards_t.c.id == card_id))
+        # Remove files only after the transaction committed.
+        for stored in files_to_remove:
+            try:
+                Path(stored).unlink(missing_ok=True)
+            except OSError:
+                pass
+        shutil.rmtree(Path(settings.upload_dir) / slug / str(card_id), ignore_errors=True)
         return RedirectResponse(f"/boards/{slug}", status_code=303)
 
     @app.post("/boards/{slug}/cards/{card_id}/archive")
@@ -1461,7 +1732,7 @@ def create_app() -> FastAPI:
     async def label_create(request: Request, slug: str, context: CurrentContext):
         form = dict(await request.form())
         name = form.get("name", "").strip()
-        color = form.get("color", "#3B82F6")
+        color = _valid_color(form.get("color"), "#3B82F6")
         if not name:
             return RedirectResponse(f"/boards/{slug}", status_code=303)
         with transaction(engine) as conn:
@@ -1564,6 +1835,7 @@ def create_app() -> FastAPI:
     ):
         import uuid
         from pathlib import Path
+
         from openboard.config import get_settings as _gs
         settings = _gs()
 
@@ -1572,10 +1844,28 @@ def create_app() -> FastAPI:
         if upload is None or not hasattr(upload, "read"):
             return RedirectResponse(f"/boards/{slug}/cards/{card_id}", status_code=303)
 
-        content = await upload.read()
-        if len(content) > settings.max_upload_size:
+        def _too_large():
             return templates.TemplateResponse(request, "error.html",
                 {"message": "File too large (max 10 MB)", "context": context}, status_code=413)
+
+        # Reject oversized uploads early via Content-Length, then stream the
+        # body in chunks so a huge request cannot exhaust memory.
+        content_length = request.headers.get("content-length")
+        if content_length is not None:
+            try:
+                if int(content_length) > settings.max_upload_size + 1024 * 1024:
+                    return _too_large()
+            except ValueError:
+                pass
+
+        chunks = []
+        size = 0
+        while chunk := await upload.read(1024 * 1024):
+            size += len(chunk)
+            if size > settings.max_upload_size:
+                return _too_large()
+            chunks.append(chunk)
+        content = b"".join(chunks)
 
         raw_filename = getattr(upload, "filename", "") or "unnamed"
         filename = Path(raw_filename.replace("\\", "/")).name
@@ -1689,12 +1979,17 @@ def create_app() -> FastAPI:
     @app.post("/boards/{slug}/cards/{card_id}/vote")
     def card_vote(request: Request, slug: str, card_id: int, context: CurrentContext):
         _ = get_translator(request, context.locale)
-        from openboard.core.schema import utcnow
         from sqlalchemy import and_ as _and
+
+        from openboard.core.schema import utcnow
         with transaction(engine) as conn:
             board = _board_with_access(conn, context, slug)
             if board is None or _card_for_board(conn, board["id"], card_id) is None:
                 return RedirectResponse(f"/boards/{slug}", status_code=303)
+            if not board.get("voting_enabled"):
+                return toast_redirect(
+                    f"/boards/{slug}/cards/{card_id}", _("Voting is disabled on this board")
+                )
             votes_t = _table(conn, "card_votes")
             existing = conn.execute(
                 select(votes_t.c.id).where(_and(votes_t.c.card_id == card_id, votes_t.c.user_id == context.user_id)).limit(1)
@@ -2311,13 +2606,13 @@ def create_app() -> FastAPI:
             ).all()]
 
             archived_boards = conn.execute(
-                select(boards_t).where(boards_t.c.id.in_(board_ids) if board_ids else boards_t.c.id == -1).where(boards_t.c.archived == True)
+                select(boards_t).where(boards_t.c.id.in_(board_ids) if board_ids else boards_t.c.id == -1).where(boards_t.c.archived.is_(True))
             ).all() if board_ids else []
 
             archived_cards = conn.execute(
                 select(cards_t).where(
                     and_(cards_t.c.board_id.in_(board_ids) if board_ids else cards_t.c.id == -1,
-                         cards_t.c.archived == True)
+                         cards_t.c.archived.is_(True))
                 ).order_by(cards_t.c.archived_at.desc()).limit(50)
             ).all() if board_ids else []
 
@@ -2327,7 +2622,7 @@ def create_app() -> FastAPI:
                 rows = conn.execute(
                     select(columns_t, boards_t.c.name.label("board_name"))
                     .select_from(columns_t.join(boards_t, columns_t.c.board_id == boards_t.c.id))
-                    .where(and_(columns_t.c.board_id.in_(board_ids), columns_t.c.archived == True))  # noqa: E712
+                    .where(and_(columns_t.c.board_id.in_(board_ids), columns_t.c.archived.is_(True)))
                     .order_by(columns_t.c.archived_at.desc()).limit(50)
                 ).all()
                 archived_columns = [dict(r._mapping) for r in rows]
@@ -2399,7 +2694,7 @@ def create_app() -> FastAPI:
                     .where(
                         and_(
                             cards_t.c.column_id == column_id,
-                            cards_t.c.archived == True,  # noqa: E712
+                            cards_t.c.archived.is_(True),
                             cards_t.c.archived_at == archived_at,
                         )
                     )
@@ -2423,8 +2718,23 @@ def create_app() -> FastAPI:
             denied = _require_owner_or_404(conn, context, board_id, request)
             if denied:
                 return denied
-            conn.execute(cards_t.update().where(cards_t.c.id == card_id).values(
-                archived=False, archived_at=None))
+            values = {"archived": False, "archived_at": None}
+            # If the card's column is archived too, the restored card would be
+            # invisible; move it to the first active column instead.
+            if _column_for_board(conn, board_id, row._mapping["column_id"]) is None:
+                columns_t = _table(conn, "columns")
+                target = conn.execute(
+                    select(columns_t.c.id)
+                    .where(and_(columns_t.c.board_id == board_id,
+                                columns_t.c.archived.is_(False)))
+                    .order_by(columns_t.c.position).limit(1)
+                ).first()
+                if target is None:
+                    return toast_redirect(
+                        "/archive", _("Restore a column of this board first")
+                    )
+                values["column_id"] = target._mapping["id"]
+            conn.execute(cards_t.update().where(cards_t.c.id == card_id).values(**values))
             log_audit(conn, context, "card", "restored card",
                       board_id=board_id, object_id=card_id, after={"title": row._mapping["title"]})
         return toast_redirect("/archive", _("Card restored"))
@@ -2452,7 +2762,7 @@ def create_app() -> FastAPI:
         form = dict(await request.form())
         name = form.get("name", "").strip()
         email_addr = form.get("email", "").strip().lower()
-        avatar_color = form.get("avatar_color", "").strip() or "#F59E0B"
+        avatar_color = _valid_color(form.get("avatar_color"), "#F59E0B")
         bio = form.get("bio", "").strip() or None
         if not name or not email_addr:
             with transaction(engine) as conn:

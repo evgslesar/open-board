@@ -76,6 +76,7 @@ def _seed_users(conn) -> None:
 
 def _seed_boards(conn) -> None:
     from sqlalchemy import select
+
     from openboard.core.naming import unique_slug
 
     metadata = conn.engine._openboard_metadata
@@ -134,7 +135,6 @@ def _seed_boards(conn) -> None:
         col_ids.append(r.inserted_primary_key[0])
 
     # Cards
-    from openboard.core.schema import utcnow
     from datetime import date, timedelta
 
     today = date.today()

@@ -25,20 +25,37 @@ def _table(connection: Connection, name: str):
     return connection.engine._openboard_metadata.tables[name]
 
 
+# bcrypt only uses the first 72 bytes of the password; bcrypt>=5 raises
+# ValueError for longer input instead of silently truncating.
+_BCRYPT_MAX_BYTES = 72
+
+
+def _password_bytes(password: str) -> bytes:
+    return password.encode("utf-8")[:_BCRYPT_MAX_BYTES]
+
+
 def hash_password(password: str) -> str:
-    return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+    return bcrypt.hashpw(_password_bytes(password), bcrypt.gensalt()).decode("utf-8")
 
 
 def verify_password(password: str, password_hash: str | None) -> bool:
     if not password_hash:
         return False
-    return bcrypt.checkpw(password.encode("utf-8"), password_hash.encode("utf-8"))
+    try:
+        return bcrypt.checkpw(_password_bytes(password), password_hash.encode("utf-8"))
+    except ValueError:
+        # Malformed hash in the database.
+        return False
+
+
+def normalize_email(email: str) -> str:
+    return email.strip().lower()
 
 
 def authenticate(connection: Connection, email: str, password: str) -> dict:
     users = _table(connection, "sys_users")
     row = connection.execute(
-        select(users).where(users.c.email == email).limit(1)
+        select(users).where(func.lower(users.c.email) == normalize_email(email)).limit(1)
     ).first()
     if row is None or not row._mapping["is_active"]:
         raise AuthenticationError("Invalid credentials")
@@ -69,13 +86,13 @@ def load_user_context(connection: Connection, user_id: int) -> RequestContext:
 def set_user_password(connection: Connection, email: str, password: str) -> None:
     users = _table(connection, "sys_users")
     row = connection.execute(
-        select(users.c.id).where(users.c.email == email).limit(1)
+        select(users.c.id).where(func.lower(users.c.email) == normalize_email(email)).limit(1)
     ).first()
     if row is None:
         raise ValueError(f"User not found: {email}")
     password_hash = hash_password(password)
     connection.execute(
-        users.update().where(users.c.email == email).values(password_hash=password_hash)
+        users.update().where(users.c.id == row._mapping["id"]).values(password_hash=password_hash)
     )
 
 
@@ -123,7 +140,7 @@ def next_avatar_color(connection: Connection) -> str:
 def email_exists(connection: Connection, email: str, exclude_id: int | None = None) -> bool:
     """Check if an email is already taken (optionally excluding a user)."""
     users = _table(connection, "sys_users")
-    q = select(users.c.id).where(users.c.email == email)
+    q = select(users.c.id).where(func.lower(users.c.email) == normalize_email(email))
     if exclude_id is not None:
         q = q.where(users.c.id != exclude_id)
     return connection.execute(q.limit(1)).first() is not None
